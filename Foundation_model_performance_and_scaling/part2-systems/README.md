@@ -295,12 +295,12 @@ Larger buckets reduce all-reduce call overhead. Full results: `results/naive_ddp
 
 Implemented ZeRO Stage 1-style optimizer state sharding across 2 GPUs on the XL model (2B params).
 
-| Mode | Avg step time | Overhead |
-|------|--------------|---------|
-| Non-sharded | 783.53 ms | — |
-| Sharded | 836.05 ms | +6.7% |
+| Mode | Avg step time | Step time overhead | Peak memory per GPU after optimizer step |
+|------|---------------|--------------------|------------------------------------------|
+| Non-sharded | 783.53 ms | — | 40.73 GB |
+| Sharded | 836.05 ms | +6.7% | 28.67 GB |
 
-Sharding introduces ~6.7% overhead due to all-gather communication at each step, but enables larger models to fit in memory by distributing optimizer states.
+Sharding saved **12.06 GB per GPU (29.6%)** at this measurement point by distributing AdamW's optimizer state across ranks. Each rank broadcasts its updated parameter tensors after the optimizer step.
 
 Full results: `results/optimizer_sharding/`
 

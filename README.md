@@ -196,12 +196,12 @@ The speedups are intentionally modest: at 2 GPUs with a 2B-parameter model, comp
 
 ### ZeRO Optimizer Sharding
 
-| Mode | Avg step time | Overhead |
-|------|--------------|---------|
-| Non-sharded | 783.53 ms | — |
-| Sharded (ZeRO stage 1) | 836.05 ms | +6.7% |
+| Mode | Avg step time | Step time overhead | Peak memory per GPU after optimizer step |
+|------|---------------|--------------------|------------------------------------------|
+| Non-sharded | 783.53 ms | — | 40.73 GB |
+| Sharded (ZeRO stage 1) | 836.05 ms | +6.7% | 28.67 GB |
 
-ZeRO stage 1 distributes optimizer states (momentum + variance) across GPUs, cutting per-GPU optimizer memory by 1/N. The 6.7% compute overhead is the cost of the extra all-gather needed to reconstruct parameters after the sharded optimizer step — a worthwhile trade when the optimizer states alone would exceed GPU memory for very large models.
+On the two-GPU XL run, sharding AdamW's optimizer state saved **12.06 GB per GPU (29.6%)** in peak memory after the optimizer step. Each updated parameter tensor is broadcast from its owner rank. [Memory profiling results](Foundation_model_performance_and_scaling/part2-systems/results/optimizer_sharding/memory_profile.txt)
 
 ---
 
