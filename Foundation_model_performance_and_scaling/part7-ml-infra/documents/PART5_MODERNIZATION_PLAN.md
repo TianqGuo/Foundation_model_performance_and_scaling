@@ -1,5 +1,10 @@
 # Part 5 modernization and Part 7 infrastructure plan
 
+> Historical reference copied from Part 5. Its original Part 7 status and
+> Ray Train proposal are superseded by [current PLAN.md](../PLAN.md) and
+> [7E_PLAN.md](7E_PLAN.md): 7A–7D is complete at the reviewed scope, and
+> 7E now selects verl SFT. Original historical content is retained below.
+
 Updated: 2026-10-03
 
 ## Objective and scope
