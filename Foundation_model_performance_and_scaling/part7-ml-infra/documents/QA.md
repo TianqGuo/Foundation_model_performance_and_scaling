@@ -75,7 +75,7 @@ checkpointing. Ray schedules the tasks/actors and their logical resources;
 PyTorch FSDP2 shards training state and uses PyTorch Distributed/NCCL for GPU
 collectives; vLLM generates responses. verl includes algorithm implementations
 and extension points as well as orchestration. Ray Train does not wrap our verl
-workload; it is reserved for optional SFT later in Part 7.
+workload. The selected 7E direction is also verl, using its dedicated SFT trainer.
 
 Calling Ray "above" or "below" verl without naming the perspective is ambiguous.
 As a dependency, **verl uses Ray as its distributed runtime**; a software-stack
@@ -593,3 +593,21 @@ GPU-memory isolation.
 See [training launcher](../infrastructure/7c_kuberay/run_7c.py),
 [pod/cluster renderer](../infrastructure/7c_kuberay/render.py) and
 [platform setup](../infrastructure/7c_kuberay/setup_cluster.py).
+
+## Why use verl for 7E SFT, and does SFT need rollout workers?
+
+SFT learns from supplied prompt/response pairs using supervised loss. It does not
+need the RL rollout-generation/reward cycle. verl supports a dedicated SFT trainer;
+the RL GRPO trainer is not simply reused unchanged with rollout workers removed.
+
+On 2026-12-17 we chose verl SFT to reuse the existing framework and reduce the
+custom training/recovery code we maintain. Ray Train was an earlier implementation
+choice, not a technical necessity or a user-requested learning exercise. Its 7E
+worker/launcher and lock are superseded; earlier CPU tests are not verl SFT evidence.
+
+KubeRay RayJob still manages a finite Kubernetes batch application. It does not
+require Ray Train. The native SFT process-launch method depends on the pinned
+verl version and must be reviewed. FSDP2/PyTorch/NCCL handles sharding/collectives.
+Reuse platform, data provenance and artifact helpers where their contracts fit;
+RL checkpoint restoration does not automatically verify SFT restoration.
+See [7E plan](7E_PLAN.md) for scope and [runbook](7E_RUNBOOK.md) for current commands.

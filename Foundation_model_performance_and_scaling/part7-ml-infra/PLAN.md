@@ -1,11 +1,14 @@
 # Part 7 — ML Infrastructure
 
-Updated: 2026-11-08
+Updated: 2026-12-17
 
 **Core 7A–7D is complete at the bounded cloud scopes below.** The cloud instances
-have been released after local evidence review. The user selected optional 7E on 2026-11-08; its workload and native trainer/launcher source preparation
-is implemented. The isolated dependency lock is metadata-resolved. No 7E cloud execution is ready or verified. Other optional work
-requires a separate decision.
+have been released after local evidence review. Optional 7E was selected on
+2026-11-08. On 2026-12-17 the user chose verl's SFT trainer to minimize custom
+training code and reuse the existing platform. Data preparation is implemented;
+the earlier Ray Train worker/launcher and lock are superseded, unverified source.
+The verl SFT adapter/environment/recovery/E2E are not yet implemented or verified.
+Other optional work requires a separate decision.
 
 This file records the current roadmap, acceptance and open decisions. Detailed
 milestone results and operating procedures live in the linked documents, rather
@@ -43,8 +46,10 @@ checkpoint export and GPU-memory validation; configuration alone does not establ
 compatibility. This goal does not expand the initial 7A acceptance criteria.
 
 Shared platform: Kubernetes → KubeRay → Ray. RL uses verl/FSDP2/vLLM via
-RayJob; inference uses Ray Serve LLM/vLLM via RayService. Optional SFT uses
-Ray Train/FSDP2 via RayJob. Ray Train does not wrap verl.
+RayJob; inference uses Ray Serve LLM/vLLM via RayService. Optional SFT will use
+verl's dedicated SFT trainer with a validated FSDP2 configuration via RayJob.
+Ray Train is not required and will not wrap verl. The selected verl version
+determines the native SFT launch method; do not assume it matches the RL launcher.
 These are platform-management relationships, not a strict above/below library
 stack. verl defines the RL workflow and uses Ray to schedule/call actors. FSDP2/
 PyTorch Distributed uses NCCL for GPU collectives, which do not pass through Ray's
@@ -77,11 +82,13 @@ Core completion remains 7A–7D. These items do not block 7C/7D and do not autho
 implementation or paid resources. Reassess after the core stages before choosing
 additional experiments.
 
-- **7E — Optional SFT:** Ray Train/FSDP2, with two-rank sharding and recovery, as
-  selected by the user on 2026-11-08. Configuration/data preparation, native trainer/launcher source and isolated
-  lock are prepared; GPU/native import verification, image/checkpoint/E2E remain
-  pending. See the
-  [7E plan](documents/7E_PLAN.md) and [runbook](documents/7E_RUNBOOK.md).
+- **7E — Selected optional SFT:** use verl's dedicated SFT trainer and validate
+  two-rank FSDP2 sharding/recovery. Reuse data preparation, platform and artifact
+  conventions; adapt only where native SFT interfaces require it. Earlier Ray
+  Train source/109-package lock is superseded and has no cloud evidence. Next:
+  inspect/pin the native verl SFT entrypoint, data/tokenization and checkpoint
+  contracts before adapting the runner. See [7E plan](documents/7E_PLAN.md) and
+  [runbook](documents/7E_RUNBOOK.md).
 - **Larger-model practice:** reuse configurable workload/model/resource settings;
   select model, hardware and budget and validate compatibility/memory first.
 - **Training TP/PP:** explore a compatible verl training backend, such as Megatron,
