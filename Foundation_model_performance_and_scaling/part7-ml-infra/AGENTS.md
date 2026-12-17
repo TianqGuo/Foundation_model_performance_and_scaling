@@ -21,8 +21,11 @@
   `results/7d/part7-7d-20261025-044105`; see `documents/7D_PLAN.md`.
   Final 7D E2E reused Kubernetes; combined fresh setup with the final image
   remains unverified. Core 7A–7D is complete. User selected optional 7E on 2026-11-08;
-  see `documents/7E_PLAN.md` and `documents/7E_RUNBOOK.md`. CPU preparation
-  is implemented; cloud training/recovery remains pending. Other extensions
+  on 2026-12-17 the user selected verl SFT over the earlier Ray Train approach
+  to minimize custom code. See `documents/7E_PLAN.md` and `documents/7E_RUNBOOK.md`.
+  Reuse data/platform helpers; the Ray Train worker/launcher/lock are superseded
+  and must not be expanded or presented as the selected 7E path. Native verl SFT
+  integration and cloud training/recovery remain pending. Other extensions
   still require a separate decision.
 - Do not stage, commit or push without explicit user approval.
 
@@ -35,7 +38,8 @@
 - All model loading, inference, serving, GPU smoke runs and training execute on
   cloud GPUs. Local checks are static or lightweight CPU checks without loading
   model checkpoints. Detect hardware and dependencies; do not assume availability.
-- Use verl's coordination and synchronization; Ray Train does not wrap verl.
+- Prefer verl's native RL/SFT trainers and coordination. Do not wrap verl in
+  Ray Train or maintain a separate SFT loop without a concrete requirement.
   Pin a compatible isolated stack; training and serving may use different images.
 - Preserve the MATH adapter's explicit exclusions and provenance. Use the bundled
   reference grader on cloud; do not silently swap reward or chat-template semantics.
