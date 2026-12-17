@@ -1,29 +1,40 @@
-# 7E — Ray Train/FSDP2 SFT platform reuse
+# 7E — verl SFT and FSDP2
 
-Updated: 2026-11-08. User selected optional 7E after bounded core 7A–7D completion.
+Updated: 2026-12-17. Optional SFT selected; implementation direction revised.
 
-## Current scope and status
+## Decision and current status
 
-Demonstrate a small SFT workload on the same Kubernetes/Ray/PVC/Hub conventions.
-Start with Qwen2.5-Math-1.5B, two actual GPU training ranks on one node, response-only
-cross-entropy and native PyTorch FSDP2/distributed checkpointing. Ray Train launches
-and supervises the ranks; PyTorch/NCCL handles collectives. verl is not involved.
-No Part 6 8B retraining, quality target, multi-node or shared-pool admission is added.
+Use **verl's dedicated SFT trainer** for a small Qwen2.5-Math-1.5B workload with
+two actual GPU ranks, FSDP2 sharding and training-state recovery. Reuse the existing
+Kubernetes/KubeRay/PVC/Hub conventions and framework helpers where compatible.
+This reduces custom trainer code and keeps RL/SFT in the same framework family.
+SFT uses labeled responses and supervised loss; it requires no RL rollout/reward
+cycle. Ray Train is not needed for this integration.
 
-Implemented: configuration/data preparation, native Ray Train V2 launcher/worker,
-automatic pinned model staging, FSDP2 loss/evaluation/sharding diagnostics, an
-isolated dependency lock and model-free native import/API gate. These are source
-and CPU preparations. No cloud native import, model/tokenizer loading, training,
-image build or checkpoint recovery has been executed/verified for 7E.
+Implemented reusable preparation: exact-text SFT pair selection, disjoint splits,
+source/configuration hashes and CPU token/label boundary helpers. The **verl SFT
+launcher, native configuration/environment, checkpoint mapping and E2E are not yet
+implemented or cloud-verified**. Do not provision a VM yet.
 
-Validation: 19 targeted CPU tests passed, covering data integrity/split isolation,
-label/EOS/padding boundaries, token exclusions, accumulated global-token loss,
-equal evaluation collective counts, snapshot integrity and local-execution guards.
-Actual data preparation verified 3,496 unique prompt groups and disjoint 128/16
-splits. A fresh bundle/launcher preview passed; old bundles deliberately fail if
-the adapter hash changes. Metadata-only resolution pinned 109 packages. Pinned
-Ray Train V2 constructor keywords were audited without importing native libraries.
-Do not provision a VM until image/checkpoint/E2E integration is ready.
+## What changed and what remains reusable
+
+The initial November 8 increment implemented Ray Train V2 worker/launcher source,
+model staging/integrity, a 109-package candidate lock and import/API checks.
+Nineteen CPU tests passed, and actual source preparation produced 128 training /
+16 held-out pairs from 3,496 unique prompts. No 7E model training, native cloud
+imports, image build or recovery was executed.
+
+The December 17 decision supersedes the Ray Train design. That code remains in
+the tree as unverified prior work; documentation updates do not migrate or remove
+it. `run_7e.py`, `worker.py`, `runtime_check.py` and the current environment lock
+must not be used as the selected verl implementation or expanded further.
+
+Retain deterministic data selection, provenance and useful integrity/token tests.
+Assess staging/transfer/checkpoint helpers from 7A–7C rather than copying whole
+modules. Their current manifests and restoration audits have RL-specific layouts;
+reuse requires matching the native SFT contract. Earlier CPU tests remain historical
+preparation evidence, not proof that a verl SFT configuration or restore works.
+No Part 6 8B retraining, model-quality target, multi-node or shared-pool work is added.
 
 ## Workload and semantic decisions
 
@@ -36,87 +47,63 @@ Do not provision a VM until image/checkpoint/E2E integration is ready.
   file/adapter hashes and resolved settings. No prompt group appears in both splits.
   This held-out set measures SFT loss, not the 32-prompt RL/serving evaluation or
   MATH answer accuracy. Exact grouping does not establish semantic deduplication.
-- On cloud, encode prompt and response separately without implicit special tokens
-  or chat-template changes; concatenate them and append one terminal EOS if absent.
-  Mask prompt labels with -100; supervise response/EOS. Hugging Face causal LM
-  shifts labels internally. Cloud padding must mask labels/masks appropriately.
+- Preserve exact prompt/response text and response-only supervision. Inspect the
+  selected verl SFT dataset/tokenizer contract before choosing native configuration
+  or a thin adapter: prompt masking, BOS/EOS, chat templates, padding, causal shift
+  and token normalization must be explicit. Earlier token-ID helpers are a useful
+  CPU reference, not proof that native verl tokenization matches.
 - Reject overlength examples before training, record exclusions and resulting
   bundle/token identities. Tokenization of these sources has not been performed;
   sequence-fit counts and nonempty final train/eval sets must be verified on cloud.
 - Proposed smoke: sequence cap 2048, per-rank microbatch 1, two accumulated
   microbatches, global batch 4, learning rate 1e-5, total four updates and checkpoint
-  after update 2. The worker uses a fixed sample order and disables dropout; cursor/state
-  restoration auditing remains the next increment. No claim of quality improvement.
-- Base model repo is configurable; immutable revision must be resolved before cloud
+  after update 2. These are proposed settings to map to the native SFT batch/sampler contract,
+  not a validated verl configuration. Record sample order and dropout/RNG behavior
+  for the restoration audit. No claim of quality improvement.
+- Base model repo is configurable; immutable revision must be resolved before model
   execution. Preview explicitly leaves it unresolved rather than treating main as
   an accepted identity. Pin tokenizer identity alongside model/data/source hashes.
 
-## Environment and framework decision
+## Framework/environment review — next implementation task
 
-The isolated [requirements input](../infrastructure/7e_sft/environment/requirements.in)
-and [109-package lock](../infrastructure/7e_sft/environment/requirements.lock) target
-Python 3.12/Linux x86_64. Core pins are Ray 2.59.0, Torch 2.13.0 (CUDA 13 build
-required by the native gate), Transformers 5.20.2 and Hub 2.3.0; NumPy/pandas/Arrow
-are 2.3.5/3.1.0/26.0.0. This is metadata-resolved, not installed or cloud-validated.
-Ray includes default/dashboard and Train extras for KubeRay jobs. No vLLM, verl or
-FlashAttention dependency is added. Native version/API/data checks precede future
-image publication. Keep 7A–7D environments/images unchanged.
+1. Inspect the existing pinned verl release first: identify its native SFT entrypoint,
+   FSDP2 support, launch method, data schema and checkpoint/resume behavior. If a
+   different version is necessary, pin and validate an isolated 7E environment;
+   preserve the accepted 7A–7D images/environments.
+2. Map existing exact-text pairs to the native dataset interface. Use native
+   prompt/response configuration and loss masking where adequate; add a thin
+   workload adapter only for a concrete semantic gap. Test BOS/EOS, truncation,
+   special tokens, padding, batch/token weighting and sampler order explicitly.
+3. Reuse Kubernetes RayJob, placement, PVC/model staging, authentication, Hub
+   retention and evidence/cleanup helpers where compatible. A RayJob can launch
+   the selected native SFT command; it does not require TorchTrainer. The native
+   SFT launch method may differ from verl's RL Ray-actor workflow.
+4. Replace/simplify superseded 7E training code and dependency inputs as part of
+   that implementation. Do not treat the Ray Train lock as a validated verl stack.
 
-Two beta transitive releases, OpenTelemetry exporter-prometheus and semantic-
-conventions 0.66b2, are recorded exceptions selected by Ray's dependencies. The
-resolution uses `if-necessary-or-explicit` with explicit stable framework pins.
-CUDA transitive components include versions newer than 13.0; metadata resolution
-and a driver baseline alone do not establish native/GPU compatibility.
+Upstream [trainer entrypoints](https://github.com/verl-project/verl/blob/main/verl/trainer/README.md)
+confirm separate SFT/RL trainers. Latest-main documentation is a discovery aid,
+not verification of our pinned release; inspect the exact chosen version.
 
-Ray 2.59 defaults to Train V2. Use its public TorchTrainer/ScalingConfig API,
-STRICT_PACK and two one-GPU workers, with no deprecated `trainer_resources` field.
-Worker, controller and preemption auto-retries are disabled so missing recovery
-cannot be hidden. The future image must retain V2 (`RAY_TRAIN_V2_ENABLED=1`).
-The worker uses Ray's devices/process groups, then applies public `fully_shard`
-to decoder blocks/root before creating AdamW. It does not apply DDP or legacy
-FSDP1. FP32 parameter/optimizer storage uses BF16 compute and FP32 reduction.
-The block adapter currently supports the Qwen-style `model.layers` layout; another
-architecture requires review rather than an assumption that model ID alone suffices.
+## Acceptance and remaining work
 
-The native worker computes a global response-token mean across ranks and gradient
-accumulation; it compensates for FSDP averaging and does not additionally divide
-by accumulation steps. Uneven held-out counts use zero-weight duplicate forwards
-to align collectives. Record local/global shapes of actual DTensor parameters,
-gradients and both Adam moments after an update, finite nonzero gradients and a
-changed parameter probe. These diagnostics are implemented but not GPU-verified.
-Native distributed checkpoint save/load and restoration audits remain pending;
-the current worker runs the four-step smoke without a checkpoint or resume path.
+- **Native SFT integration:** bounded configuration, prepared data, model/tokenizer
+  identities, framework-native training loop, validated isolated environment and
+  image/native import gates. Do not implement another custom SFT update loop.
+- **Actual sharding:** two distinct rank/GPU identities and local/global shapes of
+  sharded parameters, gradients and Adam moments; finite losses and nonzero updates.
+- **Complete recovery:** native model/Adam/scheduler state, saved per-rank RNG,
+  trainer step and next-data position. Record configuration/data/tokenizer/image
+  identities, audit saved/restored fingerprints and prove the next batch matches.
+  A weight-only reload or successful checkpoint listing is insufficient.
+- **One-command E2E:** platform/data/model preparation, uninterrupted baseline,
+  controlled update-2 interruption, full private Hub retention, pinned download
+  into a fresh path/runtime, continuation through update 4, review and owned cleanup.
+- **Evidence and limits:** retain resolved configuration, identities, placement,
+  token exclusions, metrics, logs, transfer/recovery timings and limitations before
+  releasing resources. Held-out SFT loss is not MATH answer accuracy. Same-node
+  checkpoint-boundary recovery is not arbitrary crash, replacement-node or bitwise proof.
 
-Reviewed primary interfaces:
-[TorchTrainer V2 2.59](https://github.com/ray-project/ray/blob/ray-2.59.0/python/ray/train/v2/torch/torch_trainer.py),
-[Train V2 config](https://github.com/ray-project/ray/blob/ray-2.59.0/python/ray/train/v2/api/config.py),
-[PyTorch state APIs 2.13](https://github.com/pytorch/pytorch/blob/v2.13.0/torch/distributed/checkpoint/state_dict.py),
-[FSDP2 guide](https://docs.pytorch.org/tutorials/intermediate/FSDP_tutorial.html).
-The cloud native gate must pass before build/publication acceptance.
-
-## Implementation sequence and acceptance
-
-1. **Workload/configuration (CPU-checked):** CPU preparation, provenance, disjoint
-   splits and label-boundary tests. See [runbook](7E_RUNBOOK.md).
-2. **Native trainer/image (source/lock prepared; packaging pending):** thin Ray
-   Train worker/launcher, FSDP2 and loss diagnostics plus native API gate are prepared.
-   Docker recipe, image build/publish control and RayJob rendering remain pending. Reuse existing platform
-   helpers with their version/ownership assumptions checked; no fake ready commands.
-3. **Checkpoint/recovery:** native model/Adam state plus scheduler, per-rank RNG,
-   sample cursor and configuration/data/tokenizer/image identities. Complete files
-   before publishing a checkpoint manifest. Audit hashes and same two-rank topology;
-   retain full state in private Hub storage and restore from a pinned commit into
-   a fresh path/runtime. A model-weight reload is not training-state recovery.
-4. **One-command cloud E2E:** setup/check platform; prepare/stage data/model;
-   uninterrupted baseline; planned update-2 interruption; pinned Hub restoration;
-   continue through update 4; review and cleanup. This is controlled checkpoint-
-   boundary recovery, not arbitrary crash/VM/node replacement or bitwise proof.
-5. **Review:** require actual DTensor parameter/gradient/Adam sharding and local/global
-   shapes on both ranks, nonzero finite updates/loss, fixed held-out loss, exact
-   restored state fingerprints and next-sample identities before continuation.
-   Record two actual rank/GPU identities, per-phase timing, source/stack identities,
-   logs and limits. Retain lightweight evidence before releasing resources.
-
-Hardware and spending cap remain unselected. Cloud execution stays pending until
-CPU/native gates and the full runner are ready. Optional Kueue, larger models,
-training TP/PP and broader recovery remain separate decisions in [PLAN.md](../PLAN.md).
+Native SFT restoration requires its own evidence even where components are shared
+with RL. Choose hardware/spending cap before cloud execution. Optional Kueue,
+larger models and training TP/PP remain separate decisions in [PLAN.md](../PLAN.md).

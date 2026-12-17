@@ -1,92 +1,76 @@
-# 7E runbook — CPU preparation
+# 7E runbook — verl SFT preparation
 
-The native SFT launcher/worker, metadata-resolved environment and model-free API
-gate are prepared. Nineteen CPU tests passed. Native imports, model/tokenizer
-loading, GPU training, checkpoint recovery and full E2E remain unverified.
-No cloud instance is needed yet: image/RayJob packaging and recovery are pending.
+Updated: 2026-12-17. The selected implementation is verl's native SFT trainer.
+The previous Ray Train path is superseded. No verl SFT training/image/recovery/E2E
+command is ready yet, and no cloud instance is needed for the next source review.
+See [7E plan](7E_PLAN.md) for the decision, retained work and acceptance criteria.
 
-## Current commands
+## Available reusable preparation
 
-From the Part 7 directory, **locally or on a cloud checkout**, without GPU/model
-libraries:
+From Part 7, locally or on a cloud checkout, without GPU/model libraries:
 
 ```bash
-bash infrastructure/7e_sft/part7E.sh check
-bash infrastructure/7e_sft/part7E.sh prepare --output results/7e/native_prepared_sft
-bash infrastructure/7e_sft/part7E.sh train --check --bundle results/7e/native_prepared_sft
+bash infrastructure/7e_sft/part7E.sh prepare --output results/7e/verl_prepared_sft
 ```
 
-`check` prints proposed settings and unresolved model revision. `prepare` discovers
-the sibling Part 5 SFT file, verifies its recorded hash and writes JSONL train/eval
-pairs, `manifest.json` and `resolved_config.json`. Output must be fresh. These files
-contain existing training data and stay in ignored `results/`; do not commit them.
-No downloads, tokenization, Ray startup or tensor/model loading occur in these
-CPU commands. If the adapter source changed, prepare a fresh bundle rather than
-editing its manifest or overwriting old evidence.
+This existing generic preparation command discovers the sibling Part 5 SFT file,
+checks its recorded hash and writes disjoint exact-text train/evaluation JSONL,
+`manifest.json` and proposed `resolved_config.json`. It performs no download,
+model/tokenizer load, Ray startup or training. Output must be fresh and remains
+ignored data under `results/`. Source overrides require the corresponding explicit
+expected hash. See `prepare --help` for supported arguments.
 
-Overrides: `--source`, `--expected-sha256` (required to intentionally accept a
-changed source), `--train-count`, `--eval-count`, `--model-repo`, `--model-revision`.
-The four-step smoke requires at least 16 training pairs with default batch settings.
-`train --check` verifies bundle hashes/order/adapter identity and previews placement.
-`train --cloud` is an internal pod-only helper, not a VM setup/E2E command; it
-requires prepared pod identity, an immutable image and shared PVC/Secret. Do not
-run it yet. Image and E2E actions are not implemented.
+The generated configuration contains the previous proposal's settings; it is not
+native verl YAML. Data conversion, loss/tokenization semantics and configuration
+mapping still need validation before the bundle can enter native SFT training.
+If the adapter hash changes, prepare a fresh bundle rather than editing manifests.
 
-## Workflow and code map
+## Selected workflow and implementation boundary
 
 ```text
-part7E.sh check / prepare                     [available now]
-  -> config.py: validate workload and bounded two-rank settings
-  -> prepare.py: discover source and create a fresh bundle
-       -> workloads/sft_workload.py: hash/validate/select exact prompt groups
-       -> write train/evaluation JSONL + provenance/configuration
+part7E.sh prepare                            [reusable CPU preparation exists]
+  -> verify/select exact Part 5 SFT prompt/response pairs
+  -> record disjoint splits, indices and source/configuration hashes
 
-Future cloud RayJob                          [packaging not implemented yet]
-  -> run_7e.py                               [source prepared]
-       -> verify bundle and native versions/APIs; resolve immutable Hub commit
-       -> stage/check complete model/tokenizer assets on shared PVC
-       -> Ray Train V2 TorchTrainer: two GPU workers, STRICT_PACK
-            -> worker.py: tokenize/record exclusions; verify token identity
-            -> native FSDP2 update/evaluation, sharding/placement evidence
-  -> baseline/interruption/pinned Hub restore/continuation  [pending]
-  -> native distributed checkpoint and state audits        [pending]
-  -> retain review evidence and verify owned cleanup       [pending]
+Future one-command cloud E2E                 [not implemented]
+  -> reuse/check Kubernetes, KubeRay, PVC, credentials and model staging
+  -> prepare native verl SFT data/configuration [mapping pending]
+  -> submit RayJob with selected native SFT entrypoint
+       -> verl SFT trainer owns loss/update/evaluation/checkpoint workflow
+       -> FSDP2/PyTorch/NCCL handles distributed training
+  -> baseline / checkpoint-boundary interruption
+  -> private Hub upload / pinned restore / continuation with state audits
+  -> retain review evidence and verify owned cleanup
 ```
 
-`response_example` is a pure token-ID helper used by the cloud tokenizer adapter;
-it does not instantiate a tokenizer. It masks prompt targets, supervises response
-and EOS, and rejects overlength examples. Later code must record exclusions and
-pad labels with -100. Dataset split counts here precede token-length validation.
+The exact native SFT launch command must be determined from the pinned release;
+RayJob is a batch lifecycle wrapper and does not imply Ray Train or the same
+Ray-actor launcher used for RL. No separate rollout-generation service is needed.
 
-For objectives, candidate environment, decisions and acceptance gates, see
-[7E plan](7E_PLAN.md). Git clone/pull remains the preferred source delivery method
-when approved; the future runner should prepare data on the VM from cloned Part 5
-sources, without a required laptop data transfer. No cloud command is ready yet.
+## Existing code: keep, review or supersede
 
-## Native worker responsibilities
-
-| File | Purpose / execution location |
+| Existing files | Current treatment |
 | --- | --- |
-| `run_7e.py` | Inside the future RayJob driver: integrity/version gates, automatic model staging, Ray connection and TorchTrainer launch. CPU `--check` imports no native stack. |
-| `worker.py` | Ray Train GPU processes: local-only tokenizer/model load, native FSDP2, response-token weighted loss, evaluation, actual sharding/update diagnostics. |
-| `runtime_check.py` | Future cloud image build/import gate: native imports, version/API checks and tiny data round trip; no model instance or process group. |
-| `environment/requirements.in` / `.lock` | Isolated candidate inputs and 109 pinned packages; metadata resolution does not establish native compatibility. |
-| `workloads/sft_workload.py` | Reusable pair/token/label/padding/batch helpers; import without model/GPU libraries. |
+| `prepare.py`, `config.py`, `workloads/sft_workload.py` | Reuse pair selection/provenance and useful boundary checks. Map proposal settings and token semantics to native verl; do not assume the current JSON is native configuration. |
+| `run_7e.py`, `worker.py` | Superseded Ray Train launcher/custom SFT loop. Retained unchanged for now; not the selected execution path. Review only framework-neutral staging/integrity code for reuse. |
+| `runtime_check.py`, `environment/requirements.in`, `environment/requirements.lock` | Superseded Ray Train API gate and 109-package candidate stack. Rework against the selected verl release before building an image. |
+| Existing `part7E.sh check`, `train --check`, `train --cloud` | Still point at the earlier proposal/Ray Train implementation. Do not use them as a verl preview or cloud procedure. Runner adaptation is pending. |
+| 7A–7C platform/artifact helpers | Reuse where native SFT data, checkpoint, version and ownership contracts fit. RL-specific manifest layouts cannot be assumed to match SFT. |
 
-Cloud staging and worker reads hash full model/tokenizer assets, and worker bundle
-reads recheck hashes/source order. The model is downloaded on cloud automatically,
-not manually copied from a laptop. Snapshot integrity reads bytes without tensor
-deserialization. No cloud execution or recovery is claimed by these source checks.
+The earlier 19 passing CPU tests cover prior preparation and Ray Train source
+boundaries. They are not native verl SFT/import/GPU/recovery evidence. No code was
+changed or removed by this documentation decision.
 
-For metadata reproduction only, from Part 7 (no installation):
+## Next implementation and verification
 
-```bash
-uv pip compile --python-version 3.12 --python-platform x86_64-manylinux_2_31 \
-  --prerelease if-necessary-or-explicit \
-  infrastructure/7e_sft/environment/requirements.in \
-  --output-file /tmp/part7-7e-review.lock
-```
+First inspect/pin verl's SFT entrypoint, dataset/tokenizer, FSDP2 and full-state
+checkpoint interfaces. Then simplify/adapt the 7E runner and environment, add
+semantic/integrity CPU checks, complete image/RayJob/E2E integration and verify
+native imports before cloud GPU execution. Hardware and spending cap remain to
+be agreed. Preserve Parts 1–6 and accepted 7A–7D environments/artifacts.
 
-Before cloud use, finish checkpoint/image/RayJob/E2E integration, verify native
-imports in the isolated image and agree hardware/budget. No Part 5/6 environment
-or accepted 7A–7D image needs an in-place change.
+Git push/clone/pull remains the preferred source delivery method when authorized;
+rsync is an alternative for uncommitted source. The future runner should prepare
+source data on the VM from the clone, not require laptop data transfers. Checkpoints
+should upload directly to private Hub storage; retain lightweight evidence locally
+before release. Concrete cloud commands will be documented once implemented.
