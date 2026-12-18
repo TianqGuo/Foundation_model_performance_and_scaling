@@ -235,13 +235,15 @@ def require_cloud_context():
     return "cloud-host; image identity pending packaging"
 
 
-def launch(bundle, output, *, source, model_revision=None):
+def launch(bundle, output, *, source, model_revision=None, resume_from=None, stop_after_step=None):
     """Validate/stage model on cloud, persist native config and delegate to torchrun.
 
     Uses pinned source and accepted dependency identities before any model download.
     Captures native stdout/stderr and exit status. Native verl saves complete
-    model/optimizer/extra and dataloader state; guarded resume/state audits and
-    private checkpoint transfer are not implemented in this increment.
+    model/optimizer/extra and dataloader state. Optional resume_from requires a
+    complete byte-verified matching manifest; stop_after_step supports a bounded
+    checkpoint-boundary producer. Seal checkpoints only after joined success.
+    Actual state-restoration audits and GPU verification remain pending.
     """
     import subprocess
     image = require_cloud_context()
@@ -249,6 +251,19 @@ def launch(bundle, output, *, source, model_revision=None):
     _, config, bundle_hash = read_bundle(bundle)
     if config.model_revision is not None and model_revision is not None and config.model_revision != model_revision:
         raise ValueError("CLI revision differs from prepared configuration")
+    checkpoint = import_module("infrastructure.7e_sft.checkpoint")
+    if stop_after_step is not None and (type(stop_after_step) is not int or not 1 <= stop_after_step <= config.total_steps):
+        raise ValueError("Stop step must be within the bounded total-step limit")
+    saved = checkpoint.verify(resume_from) if resume_from is not None else None
+    if saved is not None:
+        if saved["identity"]["bundle_sha256"] != bundle_hash or saved["identity"]["workload"]["model_repo"] != config.model_repo:
+            raise ValueError("Prepared data/model differs from checkpoint")
+        if (stop_after_step or config.total_steps) <= saved["step"]:
+            raise ValueError("Final total-step limit must exceed saved checkpoint step")
+        saved_revision = saved["identity"]["workload"]["model_revision"]
+        if any(value is not None and value != saved_revision for value in (model_revision,config.model_revision)):
+            raise ValueError("Requested model revision differs from checkpoint")
+        model_revision = saved_revision
     contract = verify_verl_source(source)
     runtime = import_module("infrastructure.7e_sft.runtime_check").check_runtime(source)
     import torch
@@ -272,11 +287,18 @@ def launch(bundle, output, *, source, model_revision=None):
     output.mkdir(parents=True)
     snapshot = stage_model(model,config,api)
     native = compose_config(source,bundle,model,output,config)
+    provenance = checkpoint.identity(config,bundle_hash,snapshot["files"],runtime,image=image)
+    final_step = stop_after_step or config.total_steps
+    native.trainer.total_training_steps = final_step
+    if resume_from is not None:
+        for key,value in checkpoint.resume_settings(resume_from,provenance,final_step).items():
+            native.trainer[key] = value
     from omegaconf import OmegaConf
     OmegaConf.save(native, output/"resolved_config.yaml")
     command = native_command(output)
     (output/"launch.json").write_text(json.dumps(dict(config=asdict(config),bundle_sha256=bundle_hash,
         source_commit=contract["commit"],image=image,runtime=runtime,model=snapshot,command=command,
+        checkpoint_identity=provenance,resume_from=str(resume_from) if resume_from is not None else None,
         training_state_recovery_verified=False),indent=2)+"\n")
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT),str(source),os.environ.get("PYTHONPATH", "")]),
                HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1",PYTHONUNBUFFERED="1")
@@ -289,10 +311,21 @@ def launch(bundle, output, *, source, model_revision=None):
                 print(line,end="",flush=True)
             code = process.wait()
     status = dict(native_exit_code=code,training_state_recovery_verified=False,
+                  checkpoint_integrity_verified=False,
                   scope="native launch only; GPU/sharding/recovery evidence requires review")
     (output/"run_status.json").write_text(json.dumps(status,indent=2)+"\n")
     if code:
         raise RuntimeError("Native SFT failed; inspect retained training.log")
+    sealed = []
+    for path in sorted((output/"checkpoints").glob("global_step_*")):
+        manifest = checkpoint.seal(path,provenance)
+        sealed.append(dict(path=str(path),step=manifest["step"]))
+    if not any(item["step"] == final_step for item in sealed):
+        raise RuntimeError("Native run exited without its expected final checkpoint")
+    status["checkpoint_integrity_verified"] = True
+    status["sealed_checkpoints"] = sealed
+    status["resume_requested"] = resume_from is not None
+    (output/"run_status.json").write_text(json.dumps(status,indent=2)+"\n")
     return status
 
 
@@ -307,7 +340,11 @@ def main():
     parser.add_argument("--verl-source",type=Path,default=ROOT/".venv-7a/src/verl")
     parser.add_argument("--output",type=Path)
     parser.add_argument("--model-revision")
+    parser.add_argument("--resume-from",type=Path,help="Sealed native global_step_N; cloud only")
+    parser.add_argument("--stop-after-step",type=int,help="Bounded checkpoint-boundary producer; cloud only")
     args = parser.parse_args()
+    if (args.resume_from is not None or args.stop_after_step is not None) and not args.cloud:
+        parser.error("Resume/stop controls require the explicit cloud path")
     if args.check or args.check_config:
         _, config, identity = read_bundle(args.bundle)
         if args.check_config:
@@ -317,12 +354,13 @@ def main():
             print(OmegaConf.to_yaml(native))
         else:
             print(json.dumps(dict(**config.preview(),bundle_sha256=identity,entrypoint="verl.trainer.sft_trainer",
-                source_commit=settings.VERL_COMMIT,native_checkpoint_save=True,guarded_resume_implemented=False),indent=2))
+                source_commit=settings.VERL_COMMIT,native_checkpoint_save=True,guarded_resume_implemented=True,training_state_recovery_verified=False),indent=2))
     else:
         if args.output is None:
             parser.error("Cloud invocation requires a fresh --output")
         print(json.dumps(launch(args.bundle,args.output,source=args.verl_source,
-                               model_revision=args.model_revision),indent=2))
+                               model_revision=args.model_revision,resume_from=args.resume_from,
+                               stop_after_step=args.stop_after_step),indent=2))
 
 
 if __name__ == "__main__":
