@@ -1,0 +1,67 @@
+# Compose with the exact upstream config; the launcher supplies its search path.
+defaults:
+  - sft_trainer_engine
+  - _self_
+
+data:
+  train_batch_size: 4
+  micro_batch_size_per_gpu: 1
+  use_dynamic_bsz: false
+  max_length: 2048
+  pad_mode: no_padding
+  truncation: error
+  num_workers: 0
+  custom_cls:
+    path: pkg://workloads.sft_workload
+    name: RawSFTDataset
+  part7:
+    file_hashes: {}
+    report_dir: null
+    min_examples_per_file: {}
+
+model:
+  trust_remote_code: false
+  use_remove_padding: true
+  use_fused_kernels: false
+  use_liger: false
+  enable_gradient_checkpointing: true
+  override_config:
+    attn_implementation: flash_attention_2
+    model_config:
+      attention_dropout: 0.0
+
+engine:
+  strategy: fsdp2
+  fsdp_size: 2
+  model_dtype: fp32
+  dtype: bfloat16
+  seed: 12345
+  use_torch_compile: false
+  ulysses_sequence_parallel_size: 1
+
+optim:
+  lr: 0.00001
+  lr_warmup_steps: 0
+  lr_warmup_steps_ratio: 0.0
+  lr_scheduler_type: constant
+  clip_grad: 1.0
+
+checkpoint:
+  save_contents: [model, optimizer, extra]
+  load_contents: [model, optimizer, extra]
+
+trainer:
+  project_name: part7-sft
+  experiment_name: bounded_native_sft
+  total_epochs: 1
+  total_training_steps: 4
+  logger: [console]
+  seed: 12345
+  save_freq: 2
+  test_freq: 2
+  max_ckpt_to_keep: 2
+  resume_mode: disable
+  resume_from_path: null
+  nnodes: 1
+  n_gpus_per_node: 2
+  device: cuda
