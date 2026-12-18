@@ -1,0 +1,21 @@
+{
+  "commit": "bec9ef74768dd201881cd4e54cd0385e87caae27",
+  "entrypoint": "verl.trainer.sft_trainer",
+  "config_name": "sft_trainer_engine",
+  "files": {
+    "verl/trainer/sft_trainer.py": "2ac9446cf87296410145d460d79bed35140177ee43d217be82c02898697f0c98",
+    "verl/trainer/config/sft_trainer_engine.yaml": "b6ece4fc2df09d62c5f46bc63736681d70fe116f3e0c049190c4dc69517c4c88",
+    "verl/trainer/config/engine/fsdp.yaml": "de1a0a79db70504fa0e5bd0c60af071450c89be6c763a5eadd6a2d243f8f590a",
+    "verl/trainer/config/model/hf_model.yaml": "b35380b4945b7feaf44df53e6b3caf4c0d8e83b69b895eae40f185f20dbfd874",
+    "verl/trainer/config/optim/fsdp.yaml": "a6f1dd55acd5f34a723ce664c74e53d497beba51c9dc65e4f6d5c445f571f7b4",
+    "verl/trainer/config/profiler/profiler.yaml": "09cff9dddf87e12bb3503daa347af4be75e2d79a8951753615224ed9809c1de8",
+    "verl/utils/dataset/multiturn_sft_dataset.py": "a7d4a5045a385af8e21d47c83c3cd6d05a36bb594c286448238b3c1bbfa96d69",
+    "verl/utils/dataset/dataset_utils.py": "cd20fede22782922eb3b1984ccdf6fcf8cf73374f1d174521df2fd99f304b6a6",
+    "verl/utils/checkpoint/checkpoint_handler.py": "3b547c2b97e01b7587866053b4aa624d81b8cdd9d75fff20a97420690206a896",
+    "verl/utils/checkpoint/fsdp_checkpoint_manager.py": "356cc673e98219dc42eb72455fd47f3a54b78a2798e88a5ac4a5cfbec8d2e90e",
+    "verl/workers/engine/fsdp/transformer_impl.py": "4155a67c32b805382418cc58e7a13117cc914a793cc42b3ac134286cc8611a89",
+    "verl/workers/config/model.py": "67fdc7c31da98a3021395d0458741605baa55befa1bf90ad7246023c46e1ae10",
+    "verl/workers/utils/losses.py": "c56b084b07b448d5e0479dd8ec65e1395dfbbb445c95170cd9a8d60121b42c14",
+    "verl/utils/import_utils.py": "03dbff8122e4f6830d3fa2ff30eec1703611b9c9cc6e18846f52c74dddc4550c"
+  }
+}

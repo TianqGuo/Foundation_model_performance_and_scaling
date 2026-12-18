@@ -1,9 +1,11 @@
-"""Token math, integrity and cloud guards; no GPU libraries or model loading."""
-from importlib import import_module
-import json
+"""CPU contracts for pinned native verl SFT; no Torch/model/tokenizer loading."""
+import ast
+from importlib import import_module, util
 import hashlib
+import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,91 +18,94 @@ prepare = import_module("infrastructure.7e_sft.prepare")
 config = import_module("infrastructure.7e_sft.config")
 workload = import_module("workloads.sft_workload")
 gate = import_module("infrastructure.7e_sft.runtime_check")
+SOURCE = os.environ.get("VERL_SFT_SOURCE")
 
 
 class FakeTokenizer:
-    """Map whitespace-separated synthetic text to IDs without external libraries."""
+    """Encode inert test text deterministically without any real tokenizer library."""
     eos_token_id = 0
 
     def encode(self, text, *, add_special_tokens):
-        """Reject implicit special tokens and return deterministic synthetic IDs."""
+        """Return word lengths and fail if the adapter requests implicit special tokens."""
         if add_special_tokens:
-            raise AssertionError("No implicit tokenizer special tokens")
-        return [len(piece) for piece in text.split()]
+            raise AssertionError("No implicit BOS/chat markers")
+        return [len(word) for word in text.split()]
 
 
-class NativePreparationTests(unittest.TestCase):
+class NativeSFTTests(unittest.TestCase):
     def make_bundle(self, root):
-        """Write a small synthetic prepared bundle with explicit source provenance."""
-        source = root/"source.jsonl"
-        raw = "".join(json.dumps(dict(prompt=f"p{i}",response=f"r{i}"))+"\n" for i in range(18)).encode()
-        source.write_bytes(raw)
-        bundle = root/"bundle"
-        prepare.prepare(source,bundle,config.SFTConfig(train_count=16,eval_count=2),
+        """Write a fresh synthetic prepared split with exact source-byte provenance."""
+        path = root/"source.jsonl"
+        raw = "".join(json.dumps(dict(prompt=f"p{i}",response=f"r{i}"))+"\n" for i in range(20)).encode()
+        path.write_bytes(raw)
+        output = root/"bundle"
+        prepare.prepare(path,output,config.SFTConfig(train_count=16,eval_count=4),
                         expected_sha256=hashlib.sha256(raw).hexdigest())
-        return bundle
+        return output
 
-    def test_accumulation_consumes_disjoint_contiguous_global_batches(self):
-        """Ranks/microbatches cover each update once, with an explicit next-step cursor."""
-        for step in range(3):
-            positions = []
-            for rank in range(2):
-                batches = workload.update_indices(step,rank,world_size=2,micro_batch_size=2,accumulation_steps=3)
-                self.assertEqual(len(batches),3)
-                positions.extend(index for batch in batches for index in batch)
-            self.assertEqual(sorted(positions),list(range(step*12,(step+1)*12)))
-        with self.assertRaises(ValueError):workload.update_indices(0,2,world_size=2,micro_batch_size=1,accumulation_steps=1)
+    def dataset(self, root, *, minimum=2, report=False):
+        """Create valid/overlength rows and native adapter options without native imports."""
+        path = root/"evaluation.jsonl"
+        rows = [dict(source_index=i,prompt="raw prompt",response="answer") for i in range(3)]
+        rows.append(dict(source_index=3,prompt="word "*20,response="answer"))
+        raw = "".join(json.dumps(row)+"\n" for row in rows).encode()
+        path.write_bytes(raw)
+        options = dict(pad_mode="no_padding",truncation="error",max_length=8,train_batch_size=2,
+            part7=dict(file_hashes={str(path.resolve()):hashlib.sha256(raw).hexdigest()},
+                       min_examples_per_file={path.name:minimum},report_dir=str(root/"reports") if report else None))
+        return path, options
 
-    def test_uneven_evaluation_has_equal_collectives_without_duplicate_weight(self):
-        """Cover each held-out row once while keeping forward counts equal on ranks."""
-        for count in (1, 3, 16, 17):
-            slots = [workload.evaluation_slots(count, rank, 2) for rank in range(2)]
-            self.assertEqual(len(slots[0]),len(slots[1]))
-            included = [index for rank_slots in slots for index,include in rank_slots if include]
-            self.assertEqual(sorted(included),list(range(count)))
+    def test_mask_matches_native_next_token_convention(self):
+        """Keep the prompt untrained and response/EOS trained; native verl shifts once."""
+        with tempfile.TemporaryDirectory() as folder:
+            path, options = self.dataset(Path(folder))
+            data = workload.RawSFTDataset([path],FakeTokenizer(),options)
+            fake_torch = SimpleNamespace(long="int64",tensor=lambda value,**kw:list(value),
+                                         arange=lambda count,**kw:list(range(count)))
+            with patch.dict(sys.modules,{"torch":fake_torch}):
+                row = data[0]
+            self.assertEqual(set(row),{"input_ids","position_ids","loss_mask"})
+            self.assertEqual(row["input_ids"],[3,6,6,0])
+            self.assertEqual(row["loss_mask"],[0,0,1,1])
+            self.assertEqual(row["position_ids"],[0,1,2,3])
+            # Native sft_loss rolls this mask left, supervising first response and EOS.
+            self.assertEqual(row["loss_mask"][1:]+row["loss_mask"][:1],[0,1,1,0])
 
-    def test_global_response_token_weighting_with_unequal_lengths(self):
-        """FSDP-averaged accumulated derivatives equal the concatenated token objective."""
-        counts = [[1,9],[4,2]]
-        gradients = [[2.0,-1.0],[4.0,3.0]]
-        total = sum(sum(row) for row in counts)
-        observed = sum(sum(gradient*workload.loss_scale(count,total,2)
-            for count,gradient in zip(rank_counts,rank_gradients))
-            for rank_counts,rank_gradients in zip(counts,gradients))/2
-        expected = sum(count*gradient for c,g in zip(counts,gradients) for count,gradient in zip(c,g))/total
-        self.assertAlmostEqual(observed,expected)
-        naive = sum(sum(row) for row in gradients)/4
-        self.assertNotAlmostEqual(observed,naive)
-        with self.assertRaises(ValueError):workload.loss_scale(1,0,2)
+    def test_exclusions_and_batch_tail_are_recorded(self):
+        """Avoid hidden eval drop_last omissions and keep the reason/source indices."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path, options = self.dataset(root,report=True)
+            data = workload.RawSFTDataset([path],FakeTokenizer(),options)
+            self.assertEqual(len(data),2)
+            self.assertEqual(data.report["excluded"],[dict(source_index=3,tokens=22)])
+            self.assertEqual(data.report["batch_tail_source_indices"],[2])
+            receipt = json.loads(next((root/"reports").glob("*.json")).read_text())
+            self.assertEqual(receipt["source_indices"],[0,1])
 
-    def test_cloud_token_adapter_records_exclusions_and_content_hash(self):
-        """Exclude full overlength examples; preserve source identities and tokenizer settings."""
-        rows = [dict(source_index=4,prompt="short p",response="answer"),
-                dict(source_index=7,prompt="p "*10,response="answer")]
-        examples, receipt = workload.tokenize_pairs(rows,FakeTokenizer(),max_length=6)
-        self.assertEqual([row["source_index"] for row in examples],[4])
-        self.assertEqual(receipt["excluded"],[dict(source_index=7,tokens=12)])
-        other,_ = workload.tokenize_pairs(rows[:1],FakeTokenizer(),max_length=6)
-        self.assertEqual(examples,other)
-        rows[0]["response"] = "another longer answer"
-        _, changed = workload.tokenize_pairs(rows,FakeTokenizer(),max_length=6)
-        self.assertNotEqual(receipt["tokens_sha256"],changed["tokens_sha256"])
+    def test_insufficient_pairs_fail_with_exclusion_evidence(self):
+        """Do not proceed with a dataset unable to complete the requested updates."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path, options = self.dataset(root,minimum=4,report=True)
+            with self.assertRaises(ValueError):workload.RawSFTDataset(path,FakeTokenizer(),options)
+            self.assertTrue(list((root/"reports").glob("*.json")))
 
-    def test_padding_is_never_supervised_even_when_pad_is_eos(self):
-        """Pad both attention and target masks without masking the actual terminal EOS."""
-        first = workload.response_example([2],[4],eos_token_id=0,max_length=8)
-        second = workload.response_example([2,3],[4,5],eos_token_id=0,max_length=8)
-        batch = workload.collate_lists([first,second],pad_token_id=0)
-        self.assertEqual(batch["input_ids"][0],[2,4,0,0,0])
-        self.assertEqual(batch["labels"][0],[-100,4,0,-100,-100])
-        self.assertEqual(batch["attention_mask"][0],[1,1,1,0,0])
-        with self.assertRaises(ValueError):workload.collate_lists([],pad_token_id=0)
+    def test_dataset_rejects_changed_bytes_and_template_modes(self):
+        """Fail before native model construction on changed inputs or masking contracts."""
+        with tempfile.TemporaryDirectory() as folder:
+            path, options = self.dataset(Path(folder))
+            changed = dict(options,pad_mode="right")
+            with self.assertRaises(ValueError):workload.RawSFTDataset(path,FakeTokenizer(),changed)
+            with self.assertRaises(ValueError):workload.RawSFTDataset(path,FakeTokenizer(),options,processor=object())
+            path.write_text("{}\n")
+            with self.assertRaises(ValueError):workload.RawSFTDataset(path,FakeTokenizer(),options)
 
-    def test_read_bundle_rejects_changed_files_and_adapter(self):
-        """Actual reads enforce file hashes and adapter provenance before native imports."""
+    def test_read_bundle_verifies_adapter_bytes_and_order(self):
+        """Transferred bundle hashes and source-order provenance are enforced."""
         with tempfile.TemporaryDirectory() as folder:
             bundle = self.make_bundle(Path(folder))
-            data, cfg, identity = runner.read_bundle(bundle)
+            data, _, identity = runner.read_bundle(bundle)
             self.assertEqual(len(data["train"]),16)
             self.assertEqual(len(identity),64)
             path = bundle/"manifest.json"
@@ -108,34 +113,30 @@ class NativePreparationTests(unittest.TestCase):
             manifest["adapter_sha256"] = "0"*64
             path.write_text(json.dumps(manifest))
             with self.assertRaises(ValueError):runner.read_bundle(bundle)
-            manifest["adapter_sha256"] = hashlib.sha256(Path(workload.__file__).read_bytes()).hexdigest()
-            path.write_text(json.dumps(manifest))
-            (bundle/"train.jsonl").write_text("{}\n")
-            with self.assertRaises(ValueError):runner.read_bundle(bundle)
 
     def test_manifest_cannot_hide_split_overlap(self):
-        """Even self-consistent file hashes do not permit duplicated evaluation prompts."""
+        """Self-consistent file hashes still must not permit train/evaluation overlap."""
         with tempfile.TemporaryDirectory() as folder:
             bundle = self.make_bundle(Path(folder))
-            row = json.loads((bundle/"train.jsonl").read_text().splitlines()[0])
+            first = json.loads((bundle/"train.jsonl").read_text().splitlines()[0])
             path = bundle/"evaluation.jsonl"
             rows = [json.loads(line) for line in path.read_text().splitlines()]
-            rows[0]["prompt"] = row["prompt"]
-            raw = "".join(json.dumps(item)+"\n" for item in rows).encode()
+            rows[0]["prompt"] = first["prompt"]
+            raw = "".join(json.dumps(row)+"\n" for row in rows).encode()
             path.write_bytes(raw)
             manifest = json.loads((bundle/"manifest.json").read_text())
             manifest["files"][path.name]["sha256"] = hashlib.sha256(raw).hexdigest()
             (bundle/"manifest.json").write_text(json.dumps(manifest))
             with self.assertRaises(ValueError):runner.read_bundle(bundle)
 
-    def test_snapshot_staging_and_integrity_without_loading_tensors(self):
-        """Exercise immutable download arguments and detect changed synthetic asset bytes."""
+    def test_snapshot_staging_and_integrity_without_tensors(self):
+        """Preserve immutable download args/reuse and reject changed inert fixture assets."""
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)/"model"
-            cfg = config.SFTConfig(model_revision="a"*40)
+            settings = config.SFTConfig(model_revision="a"*40)
             calls = []
             def download(**kwargs):
-                """Write inert fixture assets, never a real checkpoint or tokenizer."""
+                """Create inert fixture bytes, never a real checkpoint or tokenizer."""
                 calls.append(kwargs)
                 partial = Path(kwargs["local_dir"])
                 for name in ("config.json","tokenizer_config.json","tokenizer.json"):
@@ -143,16 +144,16 @@ class NativePreparationTests(unittest.TestCase):
                 (partial/"model.safetensors").write_bytes(b"inert fixture; not model weights")
             api = SimpleNamespace(token="synthetic-unused-token",model_info=lambda *a,**k:SimpleNamespace(sha="a"*40))
             with patch.dict(sys.modules,{"huggingface_hub":SimpleNamespace(snapshot_download=download)}):
-                receipt = runner.stage_model(root,cfg,api)
-                self.assertEqual(runner.verify_snapshot(root,cfg),receipt)
-                self.assertEqual(runner.stage_model(root,cfg,api),receipt)
+                receipt = runner.stage_model(root,settings,api)
+                self.assertEqual(runner.verify_snapshot(root,settings),receipt)
+                self.assertEqual(runner.stage_model(root,settings,api),receipt)
             self.assertEqual(len(calls),1)
             self.assertEqual(calls[0]["revision"],"a"*40)
             (root/"config.json").write_text('{"changed":true}')
-            with self.assertRaises(ValueError):runner.verify_snapshot(root,cfg)
+            with self.assertRaises(ValueError):runner.verify_snapshot(root,settings)
 
-    def test_incomplete_or_escaping_shard_index_rejected(self):
-        """A synthetic index cannot refer to an absent or parent-directory shard."""
+    def test_escaping_shard_reference_is_rejected(self):
+        """Model index references must stay inside the verified inventory."""
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name in ("config.json","tokenizer_config.json","tokenizer.json"):
@@ -161,28 +162,89 @@ class NativePreparationTests(unittest.TestCase):
             (root/"model.safetensors.index.json").write_text(json.dumps(dict(weight_map={"x":"../elsewhere.safetensors"})))
             with self.assertRaises(ValueError):runner.snapshot_inventory(root)
 
-    def test_native_worker_refuses_local_execution_before_heavy_imports(self):
-        """Import and call the cloud-only worker with no environment or native libraries."""
-        worker = import_module("infrastructure.7e_sft.worker")
-        with patch.dict(os.environ,{},clear=True):
-            with self.assertRaises(RuntimeError):worker.train_loop_per_worker({})
-        script = "import importlib,sys; importlib.import_module('infrastructure.7e_sft.run_7e'); importlib.import_module('infrastructure.7e_sft.worker'); assert not any(x in sys.modules for x in ['torch','ray','transformers','huggingface_hub'])"
+    def test_delegation_is_native_two_rank_torchrun(self):
+        """The launch target is the framework's SFT entrypoint with exactly two ranks."""
+        command = runner.native_command(Path("/tmp/config with spaces"),python="/isolated/python")
+        self.assertEqual(command[:3],["/isolated/python","-m","torch.distributed.run"])
+        self.assertIn("--nproc_per_node=2",command)
+        self.assertIn("verl.trainer.sft_trainer",command)
+        self.assertIn("/tmp/config with spaces",command)
+
+    def test_check_imports_no_training_stack(self):
+        """Configuration/adapter import never starts Ray or imports model/GPU libraries."""
+        script = "import importlib,sys; importlib.import_module('infrastructure.7e_sft.run_7e'); importlib.import_module('workloads.sft_workload'); assert not any(x in sys.modules for x in ['torch','ray','transformers','huggingface_hub'])"
         subprocess.run([sys.executable,"-c",script],cwd=runner.ROOT,check=True)
 
-    def test_cloud_guard_rejects_legacy_train_api(self):
-        """Fail before native imports if an external setting switches Train to V1."""
-        env = dict(POD_UID="synthetic", NODE_NAME="node", PART7_IMAGE="registry/model@sha256:"+"a"*64)
-        with patch.dict(os.environ,env,clear=True):
-            self.assertEqual(runner.require_cloud_pod(),env["PART7_IMAGE"])
-            os.environ["RAY_TRAIN_V2_ENABLED"] = "0"
-            with self.assertRaises(ValueError):runner.require_cloud_pod()
-
-    def test_version_gate_rejects_drift_and_keeps_cuda_suffix(self):
-        """Require the reviewed core while retaining the actual Torch build identity."""
-        versions = dict(gate.CORE_VERSIONS,torch="2.13.0+cu130")
-        self.assertEqual(gate.validate_versions(versions)["torch"],"2.13.0+cu130")
-        versions["ray"] = "2.49.2"
+    def test_candidate_versions_reject_the_superseded_stack(self):
+        """Use the accepted verl core identities, not the removed Ray Train candidate."""
+        versions = dict(gate.CORE_VERSIONS,torch="2.9.0+cu130")
+        self.assertEqual(gate.validate_versions(versions)["torch"],"2.9.0+cu130")
+        versions["ray"] = "2.59.0"
         with self.assertRaises(ValueError):gate.validate_versions(versions)
+
+    @unittest.skipUnless(SOURCE,"Set VERL_SFT_SOURCE to the exact pinned source for CPU contract checks")
+    def test_actual_source_config_and_checkpoint_contract(self):
+        """Compose actual upstream defaults without importing/instantiating verl models."""
+        from omegaconf import OmegaConf
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            bundle = self.make_bundle(root)
+            native = runner.compose_config(Path(SOURCE),bundle,root/"model",root/"run",
+                                           config.SFTConfig(train_count=16,eval_count=4))
+            resolved = OmegaConf.to_container(native,resolve=True)
+            self.assertEqual(resolved["engine"]["strategy"],"fsdp2")
+            self.assertEqual(resolved["trainer"]["n_gpus_per_node"],2)
+            self.assertEqual(resolved["trainer"]["resume_mode"],"disable")
+            self.assertEqual(resolved["checkpoint"]["save_contents"],["model","optimizer","extra"])
+            self.assertEqual(resolved["checkpoint"]["load_contents"],["model","optimizer","extra"])
+            self.assertEqual(resolved["data"]["train_batch_size"],4)
+            self.assertEqual(resolved["data"]["micro_batch_size_per_gpu"],1)
+            self.assertEqual(resolved["data"]["pad_mode"],"no_padding")
+            self.assertEqual(resolved["model"]["override_config"]["attn_implementation"],"flash_attention_2")
+            self.assertEqual(resolved["trainer"]["total_training_steps"],4)
+
+    @unittest.skipUnless(SOURCE,"Set VERL_SFT_SOURCE for native custom-dataset API checks")
+    def test_real_native_dataset_factory_and_loader(self):
+        """Execute the pinned factory/stdlib loader on fake token IDs, not a model."""
+        import builtins
+        source = Path(SOURCE)
+        runner.verify_verl_source(source)
+        spec = util.spec_from_file_location("reviewed_verl_import_utils",source/"verl/utils/import_utils.py")
+        helpers = util.module_from_spec(spec)
+        spec.loader.exec_module(helpers)
+        tree = ast.parse((source/"verl/trainer/sft_trainer.py").read_text())
+        factory = next(node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=="create_sft_dataset")
+        original_import = builtins.__import__
+        def imports(name,*args,**kwargs):
+            """Redirect only the native factory's stdlib import helper, never import verl."""
+            if name == "verl.utils.import_utils":
+                return helpers
+            return original_import(name,*args,**kwargs)
+        namespace = {"__builtins__":dict(vars(builtins),__import__=imports)}
+        exec(compile(ast.Module(body=[factory],type_ignores=[]),"<pinned native factory>","exec"),namespace)
+        with tempfile.TemporaryDirectory() as folder:
+            path, options = self.dataset(Path(folder))
+            from omegaconf import OmegaConf
+            options["custom_cls"] = dict(path="pkg://workloads.sft_workload",name="RawSFTDataset")
+            dataset = namespace["create_sft_dataset"]([str(path)],OmegaConf.create(options),FakeTokenizer(),None)
+            self.assertIsInstance(dataset,workload.RawSFTDataset)
+            self.assertEqual(len(dataset),2)
+
+    @unittest.skipUnless(SOURCE,"Set VERL_SFT_SOURCE for source-drift checks")
+    def test_reviewed_source_changes_fail_before_training(self):
+        """Detect edited native checkpoint logic even if a checkout claims the right pin."""
+        source = Path(SOURCE)
+        contract = runner.verify_verl_source(source)
+        with tempfile.TemporaryDirectory() as folder:
+            copied = Path(folder)
+            for name in contract["files"]:
+                path = copied/name
+                path.parent.mkdir(parents=True,exist_ok=True)
+                shutil.copyfile(source/name,path)
+            runner.verify_verl_source(copied)
+            changed = copied/"verl/utils/checkpoint/checkpoint_handler.py"
+            changed.write_text(changed.read_text()+"\n# changed checkpoint behavior\n")
+            with self.assertRaises(ValueError):runner.verify_verl_source(copied)
 
 
 if __name__ == "__main__":

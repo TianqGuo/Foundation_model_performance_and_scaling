@@ -1,0 +1,4 @@
+# 7E reuses the reviewed 7A environment as its initial SFT compatibility candidate.
+# Do not install locally or modify an accepted environment in place.
+# SFT-specific native import and GPU validation remain pending.
+-r ../../7a_verl/environment/requirements.lock

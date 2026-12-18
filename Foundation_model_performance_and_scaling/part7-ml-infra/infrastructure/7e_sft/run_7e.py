@@ -1,7 +1,7 @@
-"""Internal RayJob launcher for native 7E SFT; cloud packaging/E2E still pending.
+"""Thin torchrun launcher for pinned native verl SFT; no custom training loop.
 
-CPU preview: part7E.sh train --check --bundle PATH
-Future pod entry: run_7e.py --cloud --bundle /workspace/... --output /workspace/...
+CPU: part7E.sh train --check-config --bundle PATH --verl-source SOURCE
+Cloud launch is internal until image/recovery/E2E validation is complete.
 """
 from dataclasses import asdict, replace
 from importlib import import_module
@@ -144,87 +144,185 @@ def stage_model(root, config, api):
     return receipt
 
 
-def require_cloud_pod():
-    """Reject local/host training; require explicit Kubernetes pod identity and image pin."""
-    if not os.environ.get("POD_UID") or not os.environ.get("NODE_NAME"):
-        raise RuntimeError("7E training runs only inside the prepared cloud RayJob")
-    if os.environ.get("RAY_TRAIN_V2_ENABLED", "1") != "1":
-        raise ValueError("7E requires the reviewed Ray Train V2 API")
-    image = os.environ.get("PART7_IMAGE", "")
-    if not re.fullmatch(r"[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}",image):
-        raise ValueError("Cloud training requires the actual immutable image identity")
-    return image
+def verify_verl_source(source):
+    """Verify reviewed upstream source/config bytes against the pinned contract.
 
-
-def launch(bundle, output, *, model_revision=None):
-    """Run native TorchTrainer on the existing cloud Ray cluster; retain diagnostics.
-
-    Resolves/pins model revision on cloud, stages model automatically and enforces
-    STRICT_PACK for both GPU ranks. No Ray Train auto-retry hides missing recovery.
-    Returns final metrics after worker success; writes receipts and preserves
-    failure artifacts. No checkpoint/recovery claim or automatic cleanup is made.
+    Allows an offline source fixture for CPU composition. A Git checkout must also
+    have the expected HEAD. No upstream code is imported or executed. Returns the
+    contract; rejects missing/changed sources before configuration or training.
     """
-    image = require_cloud_pod()
-    output, bundle = Path(output).resolve(), Path(bundle).resolve()
-    if not output.is_relative_to(Path("/workspace")) or not bundle.is_relative_to(Path("/workspace")):
-        raise ValueError("SFT data and results must use the shared PVC")
+    import subprocess
+    source = Path(source).resolve()
+    contract = json.loads((Path(__file__).parent/"environment/source_contract.json").read_text())
+    if contract["commit"] != settings.VERL_COMMIT:
+        raise ValueError("7E contract differs from accepted verl pin")
+    if (source/".git").exists():
+        commit = subprocess.check_output(["git","-C",str(source),"rev-parse","HEAD"],text=True).strip()
+        if commit != contract["commit"]:
+            raise ValueError("Unexpected verl commit")
+    for name, expected in contract["files"].items():
+        path = source/name
+        if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+            raise ValueError(f"Reviewed verl source changed: {name}")
+    return contract
+
+
+def compose_config(source, bundle, model, output, config):
+    """Compose native upstream SFT defaults plus bounded overrides without model loads.
+
+    Inputs: verified source, prepared split directory, future model/output paths
+    and validated proposal settings. Returns resolved OmegaConf; custom dataset
+    preserves raw text/masking while native verl handles shuffling/loss/checkpoints.
+    No dataclass targets, model/tokenizer or process groups are instantiated.
+    """
+    from hydra import compose, initialize_config_dir
+    from omegaconf import OmegaConf
+    verify_verl_source(source)
+    _, prepared, _ = read_bundle(bundle)
+    config.validate()
+    if prepared.model_repo != config.model_repo or (prepared.model_revision is not None and prepared.model_revision != config.model_revision):
+        raise ValueError("Requested model differs from prepared bundle")
+    if config.eval_count < config.global_batch_size():
+        raise ValueError("Native held-out evaluation requires at least one complete global batch")
+    with initialize_config_dir(config_dir=str(Path(__file__).parent/"config"), version_base="1.3"):
+        native = compose(config_name="sft_smoke", overrides=[
+            "hydra.searchpath="+json.dumps(["file://"+str(Path(source)/"verl/trainer/config")])])
+    OmegaConf.set_struct(native,False)
+    native.data.train_files = [str(Path(bundle)/"train.jsonl")]
+    native.data.val_files = [str(Path(bundle)/"evaluation.jsonl")]
+    native.data.train_batch_size = config.global_batch_size()
+    native.data.micro_batch_size_per_gpu = config.micro_batch_size
+    native.data.max_length = config.max_sequence_length
+    native.data.part7.file_hashes = {str((Path(bundle)/name).resolve()):hashlib.sha256((Path(bundle)/name).read_bytes()).hexdigest()
+        for name in ("train.jsonl","evaluation.jsonl")}
+    native.data.part7.min_examples_per_file = {"train.jsonl":config.total_steps*config.global_batch_size(),
+                                              "evaluation.jsonl":config.global_batch_size()}
+    native.data.part7.report_dir = str(Path(output)/"dataset_reports")
+    native.model.path = str(model)
+    native.engine.seed = config.seed
+    native.optim.lr = config.learning_rate
+    native.trainer.total_training_steps = config.total_steps
+    native.trainer.save_freq = config.checkpoint_step
+    native.trainer.test_freq = config.checkpoint_step
+    native.trainer.seed = config.seed
+    native.trainer.default_local_dir = str(Path(output)/"checkpoints")
+    OmegaConf.resolve(native)
+    return native
+
+
+def native_command(config_directory, *, python=sys.executable):
+    """Return argv for two-rank native torchrun; no shell, Ray Train or copied loop."""
+    return [python,"-m","torch.distributed.run","--standalone","--nnodes=1",
+            "--nproc_per_node=2","-m","verl.trainer.sft_trainer",
+            "--config-path",str(config_directory),"--config-name","resolved_config"]
+
+
+def require_cloud_context():
+    """Require a prepared cloud pod or full cloud host; reject WSL/local execution.
+
+    Returns the immutable image identity for pods, or host mode marker. Actual GPU
+    count is checked before model loading. This is an execution guard, not host
+    attestation; caller must also require the explicit --cloud CLI flag.
+    """
+    if "microsoft" in Path("/proc/sys/kernel/osrelease").read_text().lower():
+        raise RuntimeError("Local WSL model execution is not supported")
+    if os.environ.get("POD_UID") and os.environ.get("NODE_NAME"):
+        image = os.environ.get("PART7_IMAGE", "")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}",image):
+            raise ValueError("Prepared pod must record its immutable image")
+        return image
+    import_module("infrastructure.7d_serve.service_control").require_cloud_host()
+    return "cloud-host; image identity pending packaging"
+
+
+def launch(bundle, output, *, source, model_revision=None):
+    """Validate/stage model on cloud, persist native config and delegate to torchrun.
+
+    Uses pinned source and accepted dependency identities before any model download.
+    Captures native stdout/stderr and exit status. Native verl saves complete
+    model/optimizer/extra and dataloader state; guarded resume/state audits and
+    private checkpoint transfer are not implemented in this increment.
+    """
+    import subprocess
+    image = require_cloud_context()
+    source, bundle, output = map(lambda path:Path(path).resolve(), (source,bundle,output))
     _, config, bundle_hash = read_bundle(bundle)
     if config.model_revision is not None and model_revision is not None and config.model_revision != model_revision:
         raise ValueError("CLI revision differs from prepared configuration")
-    runtime = import_module("infrastructure.7e_sft.runtime_check").check_runtime()
-    api = import_module("infrastructure.7c_kuberay.checkpoint_transfer").credentials()
-    requested_revision = model_revision or config.model_revision
-    if requested_revision is not None:
-        replace(config,model_revision=requested_revision).validate(cloud=True)
-    info = api.model_info(config.model_repo,revision=requested_revision)
-    config = replace(config,model_revision=info.sha).validate(cloud=True)
-    output.mkdir(parents=True,exist_ok=False)
+    contract = verify_verl_source(source)
+    runtime = import_module("infrastructure.7e_sft.runtime_check").check_runtime(source)
+    import torch
+    if not torch.cuda.is_available() or torch.cuda.device_count() != config.world_size:
+        raise RuntimeError("Expose exactly two cloud GPUs for native SFT")
+    if os.environ.get("POD_UID"):
+        api = import_module("infrastructure.7c_kuberay.checkpoint_transfer").credentials()
+    else:
+        from huggingface_hub import HfApi
+        api = HfApi()
+    requested = model_revision or config.model_revision
+    if requested is not None:
+        replace(config,model_revision=requested).validate(cloud=True)
+    resolved = api.model_info(config.model_repo,revision=requested).sha
+    config = replace(config,model_revision=resolved).validate(cloud=True)
+    if output.exists():
+        raise FileExistsError("Native SFT output must be fresh")
+    model_root = Path("/workspace/models/7e") if os.environ.get("POD_UID") else ROOT/"assets/models/7e"
     identity = hashlib.sha256((config.model_repo+"@"+config.model_revision).encode()).hexdigest()[:24]
-    model_path = Path("/workspace/models/7e")/identity
-    snapshot = stage_model(model_path,config,api)
-    (output/"launch.json").write_text(json.dumps(dict(config=asdict(config), bundle_sha256=bundle_hash,
-        image=image, runtime=runtime, model=snapshot, recovery_verified=False),indent=2)+"\n")
-    import ray
-    from ray.train import ScalingConfig, RunConfig, FailureConfig
-    from ray.train.torch import TorchTrainer, TorchConfig
-    ray.init(address="auto")
-    try:
-        trainer = TorchTrainer(
-            train_loop_per_worker=import_module("infrastructure.7e_sft.worker").train_loop_per_worker,
-            train_loop_config=dict(config=asdict(config), bundle=str(bundle), bundle_sha256=bundle_hash,
-                model_path=str(model_path), output=str(output), image=image),
-            scaling_config=ScalingConfig(num_workers=2,use_gpu=True,resources_per_worker={"CPU":4,"GPU":1},
-                                         placement_strategy="STRICT_PACK"),
-            torch_config=TorchConfig(backend="nccl",timeout_s=300),
-            run_config=RunConfig(name="native_sft",storage_path=str(output/"ray_train"),
-                                 failure_config=FailureConfig(max_failures=0, controller_failure_limit=0, max_preemption_failures=0)))
-        result = trainer.fit()
-        metrics = dict(step=result.metrics.get("step"), held_out_loss=result.metrics.get("held_out_loss"),
-                       recovery_verified=False, scope="native SFT worker; recovery/E2E acceptance pending")
-        (output/"training_result.json").write_text(json.dumps(metrics,indent=2)+"\n")
-        return metrics
-    finally:
-        ray.shutdown()
+    model = model_root/identity
+    output.mkdir(parents=True)
+    snapshot = stage_model(model,config,api)
+    native = compose_config(source,bundle,model,output,config)
+    from omegaconf import OmegaConf
+    OmegaConf.save(native, output/"resolved_config.yaml")
+    command = native_command(output)
+    (output/"launch.json").write_text(json.dumps(dict(config=asdict(config),bundle_sha256=bundle_hash,
+        source_commit=contract["commit"],image=image,runtime=runtime,model=snapshot,command=command,
+        training_state_recovery_verified=False),indent=2)+"\n")
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT),str(source),os.environ.get("PYTHONPATH", "")]),
+               HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1",PYTHONUNBUFFERED="1")
+    print(f"Launching native verl SFT; retained log: {output/'training.log'}",flush=True)
+    with (output/"training.log").open("w") as stream:
+        with subprocess.Popen(command,env=env,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,bufsize=1) as process:
+            for line in process.stdout:
+                stream.write(line)
+                stream.flush()
+                print(line,end="",flush=True)
+            code = process.wait()
+    status = dict(native_exit_code=code,training_state_recovery_verified=False,
+                  scope="native launch only; GPU/sharding/recovery evidence requires review")
+    (output/"run_status.json").write_text(json.dumps(status,indent=2)+"\n")
+    if code:
+        raise RuntimeError("Native SFT failed; inspect retained training.log")
+    return status
 
 
 def main():
-    """Parse a CPU preview or explicit internal cloud-pod training invocation."""
+    """Parse CPU preview/native configuration or an explicit internal cloud launch."""
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check",action="store_true")
+    mode.add_argument("--check-config",action="store_true")
     mode.add_argument("--cloud",action="store_true")
     parser.add_argument("--bundle",type=Path,required=True)
+    parser.add_argument("--verl-source",type=Path,default=ROOT/".venv-7a/src/verl")
     parser.add_argument("--output",type=Path)
     parser.add_argument("--model-revision")
     args = parser.parse_args()
-    if args.check:
+    if args.check or args.check_config:
         _, config, identity = read_bundle(args.bundle)
-        print(json.dumps(dict(**config.preview(), bundle_sha256=identity,
-            placement="STRICT_PACK; two whole GPUs on one Ray node", checkpoint_implemented=False),indent=2))
+        if args.check_config:
+            from omegaconf import OmegaConf
+            native = compose_config(args.verl_source.resolve(),args.bundle.resolve(),Path("/MODEL_PENDING_CLOUD"),
+                                    args.output or Path("/OUTPUT_PENDING_CLOUD"),config)
+            print(OmegaConf.to_yaml(native))
+        else:
+            print(json.dumps(dict(**config.preview(),bundle_sha256=identity,entrypoint="verl.trainer.sft_trainer",
+                source_commit=settings.VERL_COMMIT,native_checkpoint_save=True,guarded_resume_implemented=False),indent=2))
     else:
         if args.output is None:
-            parser.error("Cloud invocation requires a fresh --output path")
-        print(json.dumps(launch(args.bundle,args.output,model_revision=args.model_revision),indent=2))
+            parser.error("Cloud invocation requires a fresh --output")
+        print(json.dumps(launch(args.bundle,args.output,source=args.verl_source,
+                               model_revision=args.model_revision),indent=2))
 
 
 if __name__ == "__main__":

@@ -104,73 +104,85 @@ def tokenize_pairs(rows, tokenizer, *, max_length):
                      tokens_sha256=hashlib.sha256(raw).hexdigest())
 
 
-def update_indices(step, rank, *, world_size, micro_batch_size, accumulation_steps):
-    """Return ordered per-microbatch sample positions for a zero-based optimizer step.
+class RawSFTDataset:
+    """Thin text dataset for verl's native no-padding SFT collator/engine.
 
-    Each update consumes one contiguous global batch with disjoint rank slices.
-    No shuffle, wraparound or hidden sampler cursor is used. Caller checks dataset
-    capacity; negative steps/ranks and invalid sizes raise ValueError.
+    The default multi-turn dataset adds chat-template semantics. This adapter
+    preserves exact Part 5 segments and delegates all model/loss/update/checkpoint
+    work to verl. Tokenization is cloud-only in production; fake encoders support
+    CPU contract tests. Torch is imported only when the trainer requests an item.
     """
-    for value in (step, rank, world_size, micro_batch_size, accumulation_steps):
-        if type(value) is not int:
-            raise ValueError("Batch indices and sizes must be integers")
-    if step < 0 or world_size < 1 or not 0 <= rank < world_size or min(micro_batch_size, accumulation_steps) < 1:
-        raise ValueError("Invalid step, rank or batch dimensions")
-    width = world_size * micro_batch_size
-    start = step * width * accumulation_steps
-    return [list(range(start + micro*width + rank*micro_batch_size,
-                       start + micro*width + (rank+1)*micro_batch_size))
-            for micro in range(accumulation_steps)]
 
+    def __init__(self, parquet_files, tokenizer, config, processor=None, max_samples=-1):
+        """Read hash-verified JSONL, encode/mask exact pairs and record exclusions.
 
-def collate_lists(examples, *, pad_token_id):
-    """Right-pad tokenized rows as Python lists; mask padding in attention and labels.
+        Accepts native verl dataset-constructor keywords (parquet_files names the
+        generic input argument; these inputs are JSONL). Rejects multimodal data,
+        changed bytes, unsupported padding/truncation and too few usable examples.
+        Trims a recorded tail to complete global batches, preventing native
+        DistributedSampler/DataLoader drop_last from silently losing held-out rows.
+        Writes source/token/exclusion metadata only when report_dir is configured.
+        """
+        if processor is not None or config.get("pad_mode") != "no_padding" or config.get("truncation") != "error":
+            raise ValueError("Raw SFT requires text-only, no_padding, truncation=error")
+        paths = [parquet_files] if isinstance(parquet_files, (str, Path)) else list(parquet_files)
+        if len(paths) != 1 or type(max_samples) is not int or max_samples == 0 or max_samples < -1:
+            raise ValueError("Use one prepared split and -1 or a positive sample limit")
+        path = Path(paths[0])
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Prepared JSONL file required")
+        path = path.resolve()
+        options = config.get("part7", {})
+        raw = path.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        if options.get("file_hashes", {}).get(str(path)) != digest:
+            raise ValueError("Native SFT split differs from prepared file hash")
+        rows = [json.loads(line) for line in raw.splitlines()]
+        if not rows or any(not isinstance(row, dict) or type(row.get("source_index")) is not int or
+            row["source_index"] < 0 or any(not isinstance(row.get(key),str) or not row[key].strip()
+            for key in ("prompt","response")) for row in rows):
+            raise ValueError("Invalid prepared SFT pair")
+        if max_samples > 0:
+            rows = rows[:max_samples]
+        self.examples, report = tokenize_pairs(rows, tokenizer, max_length=config.get("max_length", 2048))
+        batch_size = config.get("train_batch_size", 4)
+        minimum = options.get("min_examples_per_file", {}).get(path.name, batch_size)
+        if type(batch_size) is not int or batch_size < 1 or type(minimum) is not int or minimum < 1:
+            raise ValueError("Positive global batch and minimum usable counts required")
+        usable = len(self.examples)//batch_size*batch_size
+        report["batch_tail_source_indices"] = [row["source_index"] for row in self.examples[usable:]]
+        self.examples = self.examples[:usable]
+        self.loss_masks = [[int(value != -100) for value in row["labels"]] for row in self.examples]
+        self.report = dict(report, kept_for_native_training=usable, source_sha256=digest,
+            source_indices=[row["source_index"] for row in self.examples],
+            native_tokens_sha256=hashlib.sha256(json.dumps(self.examples,sort_keys=True).encode()).hexdigest(),
+            eos_token_id=tokenizer.eos_token_id, tokenizer_class=type(tokenizer).__name__,
+            semantics="separate raw prompt/response encoding; no chat/BOS; response+EOS mask")
+        report_dir = options.get("report_dir")
+        if report_dir:
+            import os
+            rank = os.environ.get("RANK", "0")
+            if not rank.isdecimal():
+                raise ValueError("Invalid distributed rank identity")
+            directory = Path(report_dir)
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory/f"{path.stem}_rank_{rank}.json").write_text(json.dumps(self.report,indent=2)+"\n")
+        if usable < minimum:
+            raise ValueError(f"Too few usable SFT pairs: {usable}, required {minimum}; see exclusion report")
 
-    Returns input_ids/attention_mask/labels only; tensor creation is cloud-only in
-    the worker. Explicit pad identity is required; padding may use EOS but is never
-    supervised. Reject empty batches and malformed shapes/masks/targets.
-    """
-    if not examples or type(pad_token_id) is not int or pad_token_id < 0:
-        raise ValueError("Nonempty batch and valid padding ID required")
-    width = max(len(row["input_ids"]) for row in examples)
-    batch = dict(input_ids=[], attention_mask=[], labels=[])
-    for row in examples:
-        ids, mask, labels = (row[key] for key in batch)
-        if not ids or len(ids) != len(mask) or len(ids) != len(labels) or any(x != 1 for x in mask):
-            raise ValueError("Collator expects aligned unpadded examples")
-        if not any(x != -100 for x in labels[1:]):
-            raise ValueError("Batch example has no causal response targets")
-        padding = width-len(ids)
-        batch["input_ids"].append(list(ids)+[pad_token_id]*padding)
-        batch["attention_mask"].append(list(mask)+[0]*padding)
-        batch["labels"].append(list(labels)+[-100]*padding)
-    return batch
+    def __len__(self):
+        """Return complete-batch usable pair count for the native distributed sampler."""
+        return len(self.examples)
 
+    def __getitem__(self, index):
+        """Return unpadded IDs/positions/target mask tensors expected by native verl.
 
-def loss_scale(local_tokens, global_tokens, world_size):
-    """Return mean-loss weight for a global response-token mean under FSDP averaging.
-
-    Use loss.mean * local_tokens * world_size / global_tokens on each microbatch,
-    with one global denominator for the whole accumulated optimizer update. Do
-    not additionally divide by accumulation steps. Reject zero/invalid counts.
-    """
-    if any(type(x) is not int or x <= 0 for x in (local_tokens, global_tokens, world_size)):
-        raise ValueError("Positive integer token/rank counts required")
-    if local_tokens > global_tokens:
-        raise ValueError("Local token count exceeds the complete update")
-    return local_tokens * world_size / global_tokens
-
-
-def evaluation_slots(count, rank, world_size):
-    """Return (index, include_metric) slots with equal forward counts across ranks.
-
-    A final uneven group uses index zero as a zero-weight duplicate on trailing
-    ranks. This keeps FSDP collectives aligned without biasing held-out loss.
-    Reject invalid count/rank inputs; no model or distributed imports occur.
-    """
-    if any(type(value) is not int for value in (count, rank, world_size)):
-        raise ValueError("Evaluation dimensions must be integers")
-    if count < 1 or world_size < 1 or not 0 <= rank < world_size:
-        raise ValueError("Nonempty evaluation data and a valid rank are required")
-    return [(offset+rank, True) if offset+rank < count else (0, False)
-            for offset in range(0, count, world_size)]
+        Input is a sampler index. Imports Torch on the executing trainer process;
+        no model/tokenizer is constructed and the mask is not pre-shifted (native
+        verl shifts it once when matching next-token log probabilities).
+        """
+        import torch
+        row = self.examples[index]
+        return dict(input_ids=torch.tensor(row["input_ids"],dtype=torch.long),
+            position_ids=torch.arange(len(row["input_ids"]),dtype=torch.long),
+            loss_mask=torch.tensor(self.loss_masks[index],dtype=torch.long))
