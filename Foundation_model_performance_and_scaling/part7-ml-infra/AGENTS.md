@@ -23,9 +23,9 @@
   remains unverified. Core 7A–7D is complete. User selected optional 7E on 2026-11-08;
   on 2026-12-17 the user selected verl SFT over the earlier Ray Train approach
   to minimize custom code. See `documents/7E_PLAN.md` and `documents/7E_RUNBOOK.md`.
-  Reuse data/platform helpers; the Ray Train worker/launcher/lock are superseded
-  and must not be expanded or presented as the selected 7E path. Native verl SFT
-  integration and cloud training/recovery remain pending. Other extensions
+  Reuse data/platform helpers; the custom Ray Train worker/lock were removed. Native verl SFT launcher,
+  configuration and data adapter have CPU checks; cloud imports/training/sharding,
+  guarded recovery and image/RayJob/E2E remain pending. Other extensions
   still require a separate decision.
 - Do not stage, commit or push without explicit user approval.
 

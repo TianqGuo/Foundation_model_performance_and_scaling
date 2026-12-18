@@ -11,30 +11,18 @@ This reduces custom trainer code and keeps RL/SFT in the same framework family.
 SFT uses labeled responses and supervised loss; it requires no RL rollout/reward
 cycle. Ray Train is not needed for this integration.
 
-Implemented reusable preparation: exact-text SFT pair selection, disjoint splits,
-source/configuration hashes and CPU token/label boundary helpers. The **verl SFT
-launcher, native configuration/environment, checkpoint mapping and E2E are not yet
-implemented or cloud-verified**. Do not provision a VM yet.
+Implemented: deterministic pair preparation/provenance, a thin native SFT launcher,
+resolved Hydra configuration, a raw-text dataset adapter, model staging/integrity
+and a model-free native import gate. The custom Ray Train worker and its independent
+109-package lock were removed. **Cloud imports, actual SFT sharding/training,
+guarded recovery, image/RayJob integration and E2E remain pending.** Do not provision
+a VM yet.
 
-## What changed and what remains reusable
-
-The initial November 8 increment implemented Ray Train V2 worker/launcher source,
-model staging/integrity, a 109-package candidate lock and import/API checks.
-Nineteen CPU tests passed, and actual source preparation produced 128 training /
-16 held-out pairs from 3,496 unique prompts. No 7E model training, native cloud
-imports, image build or recovery was executed.
-
-The December 17 decision supersedes the Ray Train design. That code remains in
-the tree as unverified prior work; documentation updates do not migrate or remove
-it. `run_7e.py`, `worker.py`, `runtime_check.py` and the current environment lock
-must not be used as the selected verl implementation or expanded further.
-
-Retain deterministic data selection, provenance and useful integrity/token tests.
-Assess staging/transfer/checkpoint helpers from 7A–7C rather than copying whole
-modules. Their current manifests and restoration audits have RL-specific layouts;
-reuse requires matching the native SFT contract. Earlier CPU tests remain historical
-preparation evidence, not proof that a verl SFT configuration or restore works.
-No Part 6 8B retraining, model-quality target, multi-node or shared-pool work is added.
+The November 8 Ray Train implementation was unverified prior work. The December 17
+switch keeps useful data/integrity helpers and delegates the training loop to verl.
+Twenty-one targeted CPU tests now pass, including real pinned YAML composition and
+its dataset factory/import helper with a fake encoder. These tests load no model or
+real tokenizer and provide no GPU or training-state recovery evidence.
 
 ## Workload and semantic decisions
 
@@ -47,43 +35,44 @@ No Part 6 8B retraining, model-quality target, multi-node or shared-pool work is
   file/adapter hashes and resolved settings. No prompt group appears in both splits.
   This held-out set measures SFT loss, not the 32-prompt RL/serving evaluation or
   MATH answer accuracy. Exact grouping does not establish semantic deduplication.
-- Preserve exact prompt/response text and response-only supervision. Inspect the
-  selected verl SFT dataset/tokenizer contract before choosing native configuration
-  or a thin adapter: prompt masking, BOS/EOS, chat templates, padding, causal shift
-  and token normalization must be explicit. Earlier token-ID helpers are a useful
-  CPU reference, not proof that native verl tokenization matches.
-- Reject overlength examples before training, record exclusions and resulting
-  bundle/token identities. Tokenization of these sources has not been performed;
-  sequence-fit counts and nonempty final train/eval sets must be verified on cloud.
-- Proposed smoke: sequence cap 2048, per-rank microbatch 1, two accumulated
-  microbatches, global batch 4, learning rate 1e-5, total four updates and checkpoint
-  after update 2. These are proposed settings to map to the native SFT batch/sampler contract,
-  not a validated verl configuration. Record sample order and dropout/RNG behavior
-  for the restoration audit. No claim of quality improvement.
+- The thin `RawSFTDataset` preserves raw prompt/response text without a chat template
+  or added BOS. Prompt tokens have loss mask 0; response and final EOS have mask 1.
+  It supplies unpadded tensors to verl's native jagged collator. Native verl applies
+  the causal loss-mask shift once and handles distributed token normalization.
+- Reject overlength examples and record exclusions; trim the remaining tail to full
+  global batches rather than silently dropping samples. Require at least 16 usable
+  training and 4 evaluation examples. Actual tokenizer fit remains cloud-unverified.
+- Configured smoke: sequence cap 2048, per-rank microbatch 1, global batch 4 across
+  two ranks, learning rate 1e-5, four updates, save/evaluate every two updates.
+  FSDP2 uses BF16 compute, FP32 storage and the existing FlashAttention2 path.
+  Saved/restored sample order and RNG still require an audit; no quality claim.
 - Base model repo is configurable; immutable revision must be resolved before model
   execution. Preview explicitly leaves it unresolved rather than treating main as
   an accepted identity. Pin tokenizer identity alongside model/data/source hashes.
 
-## Framework/environment review — next implementation task
+## Native framework and checkpoint contract
 
-1. Inspect the existing pinned verl release first: identify its native SFT entrypoint,
-   FSDP2 support, launch method, data schema and checkpoint/resume behavior. If a
-   different version is necessary, pin and validate an isolated 7E environment;
-   preserve the accepted 7A–7D images/environments.
-2. Map existing exact-text pairs to the native dataset interface. Use native
-   prompt/response configuration and loss masking where adequate; add a thin
-   workload adapter only for a concrete semantic gap. Test BOS/EOS, truncation,
-   special tokens, padding, batch/token weighting and sampler order explicitly.
-3. Reuse Kubernetes RayJob, placement, PVC/model staging, authentication, Hub
-   retention and evidence/cleanup helpers where compatible. A RayJob can launch
-   the selected native SFT command; it does not require TorchTrainer. The native
-   SFT launch method may differ from verl's RL Ray-actor workflow.
-4. Replace/simplify superseded 7E training code and dependency inputs as part of
-   that implementation. Do not treat the Ray Train lock as a validated verl stack.
+Reuse verl commit `bec9ef74768dd201881cd4e54cd0385e87caae27` and the accepted
+7A dependency lock as the initial compatibility candidate. A checked source-hash
+contract covers the reviewed native trainer/configuration/dataset/checkpoint files.
+The launcher composes `sft_trainer_engine` with the 7E overlay, then invokes:
 
-Upstream [trainer entrypoints](https://github.com/verl-project/verl/blob/main/verl/trainer/README.md)
-confirm separate SFT/RL trainers. Latest-main documentation is a discovery aid,
-not verification of our pinned release; inspect the exact chosen version.
+```text
+torchrun (standalone, one node, two processes)
+  -> verl.trainer.sft_trainer
+  -> native SFTTrainer / FSDP2 engine / native checkpoint handler
+```
+
+No Ray Train or copied optimizer loop is involved. A future RayJob can run this
+command in its GPU pod. Reusing dependencies does not start RL rollout servers or
+prove SFT runtime compatibility; the separate native import gate is cloud-pending.
+
+Native checkpoints live directly under `global_step_N/`, unlike RL's `actor/`
+subdirectory. They contain per-rank model, optimizer and extra state (scheduler/RNG),
+plus `data_0.pt` and `data_1.pt` for data-loader state. The native loader can warn and
+continue when a data file is missing: the future guarded restore must require the
+complete files, matching identities/topology and restoration audits. Saving is
+configured; resume is currently disabled. Hub transfer integration is still pending.
 
 ## Acceptance and remaining work
 

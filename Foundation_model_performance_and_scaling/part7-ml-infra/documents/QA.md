@@ -603,11 +603,12 @@ the RL GRPO trainer is not simply reused unchanged with rollout workers removed.
 On 2026-12-17 we chose verl SFT to reuse the existing framework and reduce the
 custom training/recovery code we maintain. Ray Train was an earlier implementation
 choice, not a technical necessity or a user-requested learning exercise. Its 7E
-worker/launcher and lock are superseded; earlier CPU tests are not verl SFT evidence.
+worker/loop and independent lock have been replaced by a thin native launcher;
+CPU checks do not establish cloud SFT training or recovery.
 
 KubeRay RayJob still manages a finite Kubernetes batch application. It does not
-require Ray Train. The native SFT process-launch method depends on the pinned
-verl version and must be reviewed. FSDP2/PyTorch/NCCL handles sharding/collectives.
+require Ray Train. The reviewed pinned SFT trainer uses
+`torchrun` to launch two distributed processes. FSDP2/PyTorch/NCCL handles sharding/collectives.
 Reuse platform, data provenance and artifact helpers where their contracts fit;
 RL checkpoint restoration does not automatically verify SFT restoration.
 See [7E plan](7E_PLAN.md) for scope and [runbook](7E_RUNBOOK.md) for current commands.

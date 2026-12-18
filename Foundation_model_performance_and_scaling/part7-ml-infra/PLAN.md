@@ -5,9 +5,9 @@ Updated: 2026-12-17
 **Core 7A–7D is complete at the bounded cloud scopes below.** The cloud instances
 have been released after local evidence review. Optional 7E was selected on
 2026-11-08. On 2026-12-17 the user chose verl's SFT trainer to minimize custom
-training code and reuse the existing platform. Data preparation is implemented;
-the earlier Ray Train worker/launcher and lock are superseded, unverified source.
-The verl SFT adapter/environment/recovery/E2E are not yet implemented or verified.
+training code and reuse the existing platform. Native SFT launcher/configuration, data adapter and source-contract CPU checks are
+implemented; the custom Ray Train worker/lock were removed. Cloud imports, actual
+training/sharding, guarded recovery and image/RayJob/E2E remain pending.
 Other optional work requires a separate decision.
 
 This file records the current roadmap, acceptance and open decisions. Detailed
@@ -48,8 +48,8 @@ compatibility. This goal does not expand the initial 7A acceptance criteria.
 Shared platform: Kubernetes → KubeRay → Ray. RL uses verl/FSDP2/vLLM via
 RayJob; inference uses Ray Serve LLM/vLLM via RayService. Optional SFT will use
 verl's dedicated SFT trainer with a validated FSDP2 configuration via RayJob.
-Ray Train is not required and will not wrap verl. The selected verl version
-determines the native SFT launch method; do not assume it matches the RL launcher.
+Ray Train is not required and will not wrap verl. The pinned native SFT trainer launches through torchrun, rather than the RL
+Ray-actor launcher.
 These are platform-management relationships, not a strict above/below library
 stack. verl defines the RL workflow and uses Ray to schedule/call actors. FSDP2/
 PyTorch Distributed uses NCCL for GPU collectives, which do not pass through Ray's
@@ -84,10 +84,9 @@ additional experiments.
 
 - **7E — Selected optional SFT:** use verl's dedicated SFT trainer and validate
   two-rank FSDP2 sharding/recovery. Reuse data preparation, platform and artifact
-  conventions; adapt only where native SFT interfaces require it. Earlier Ray
-  Train source/109-package lock is superseded and has no cloud evidence. Next:
-  inspect/pin the native verl SFT entrypoint, data/tokenization and checkpoint
-  contracts before adapting the runner. See [7E plan](documents/7E_PLAN.md) and
+  conventions; adapt only where native SFT interfaces require it. The native launcher, raw-text adapter and
+  pinned configuration/source checks are implemented (21 targeted CPU tests). Next:
+  complete guarded recovery, image/RayJob integration and cloud validation. See [7E plan](documents/7E_PLAN.md) and
   [runbook](documents/7E_RUNBOOK.md).
 - **Larger-model practice:** reuse configurable workload/model/resource settings;
   select model, hardware and budget and validate compatibility/memory first.
