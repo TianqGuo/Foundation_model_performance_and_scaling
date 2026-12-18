@@ -1,7 +1,11 @@
-"""CPU-only settings for the bounded Ray Train/FSDP2 SFT experiment."""
+"""CPU-only settings for the bounded native verl/FSDP2 SFT experiment."""
 from dataclasses import asdict, dataclass
+from importlib import import_module
 import math
 import re
+
+
+VERL_COMMIT = import_module("infrastructure.7a_verl.run_7a").VERL_COMMIT
 
 
 @dataclass(frozen=True)
@@ -61,6 +65,6 @@ class SFTConfig:
         """Return validated serializable settings and explicit unverified runtime state."""
         self.validate()
         return dict(settings=asdict(self), global_batch_size=self.global_batch_size(),
-                    status="Native worker/launcher source prepared; image/recovery/cloud checks pending",
+                    status="Native verl launcher/config prepared; cloud/sharding/recovery checks pending",
                     model_revision_resolved=self.model_revision is not None,
                     model_loaded=False, gpu_execution_verified=False)
