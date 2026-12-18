@@ -25,7 +25,8 @@
   to minimize custom code. See `documents/7E_PLAN.md` and `documents/7E_RUNBOOK.md`.
   Reuse data/platform helpers; the custom Ray Train worker/lock were removed. Native verl SFT launcher,
   configuration and data adapter have CPU checks; cloud imports/training/sharding,
-  guarded recovery and image/RayJob/E2E remain pending. Other extensions
+  restoration audits and image/RayJob/E2E remain pending. Checkpoint byte-integrity,
+  guarded resume and private Hub transfer helpers are implemented but cloud-unverified. Other extensions
   still require a separate decision.
 - Do not stage, commit or push without explicit user approval.
 

@@ -1,7 +1,8 @@
 # 7E runbook — native verl SFT
 
 Updated: 2026-12-17. Native launcher/configuration and CPU checks are implemented;
-cloud imports, training/sharding, guarded recovery, image/RayJob and E2E remain
+checkpoint integrity/resume/Hub helpers also exist. Cloud imports, training/sharding,
+state-restoration audits, image/RayJob and E2E remain
 pending. No new instance is needed yet. See [7E plan](7E_PLAN.md) for acceptance.
 
 ## Available CPU commands
@@ -50,7 +51,8 @@ Native cloud launcher                         [GPU verification pending]
 
 Future cloud E2E                              [not implemented]
   -> platform checks / RayJob / native baseline and interruption
-  -> full private Hub upload / pinned download / guarded restore and audit
+  -> connect existing private Hub / pinned download / guarded resume helpers
+  -> audit actual optimizer/scheduler/RNG/data restoration and next batch
   -> continuation / retained review evidence / owned cleanup
 ```
 
@@ -60,6 +62,7 @@ Future cloud E2E                              [not implemented]
 | `workloads/sft_workload.py` | Raw-pair adapter, explicit prompt masking/EOS and exclusion reports. |
 | `config/sft_smoke.yaml` | Native FSDP2/data/optimizer/checkpoint overlay. |
 | `run_7e.py` | Bundle/source checks, pinned model staging, Hydra composition and native torchrun delegation. |
+| `checkpoint.py` | Flat native checkpoint layout, manifests, byte integrity, resume guards and cloud-only private Hub transfers. |
 | `runtime_check.py` | Model-free native imports/API and tiny CPU collator check, executed on cloud. |
 | `environment/requirements.in` | Reuses the accepted 7A lock as an initial SFT candidate. |
 | `environment/source_contract.json` | Reviewed upstream file hashes and exact verl commit. |
@@ -67,10 +70,35 @@ Future cloud E2E                              [not implemented]
 The superseded Ray Train worker and independent lock were removed. Native SFT uses
 `torchrun`, not the RL Ray-actor launcher. No rollout/reward service is needed.
 Native checkpoints have per-rank model/optimizer/extra and loader files directly in
-`global_step_N/`; RL `actor/` assumptions cannot be reused unchanged. Guarded resume
-and Hub transfer are pending; see the plan for required restoration evidence.
+`global_step_N/`; RL `actor/` assumptions cannot be reused unchanged. The launcher
+seals completed checkpoints after both native processes exit successfully. Its
+`--stop-after-step 2` and `--resume-from PATH` controls support a bounded recovery
+experiment; actual restoration audits and E2E orchestration are still pending.
+A controlled boundary stop does not simulate an arbitrary crash.
 
-Twenty-one targeted CPU tests pass, including pinned native configuration and
+Verify a sealed native checkpoint without loading tensors:
+
+```bash
+bash infrastructure/7e_sft/part7E.sh checkpoint verify \
+  --checkpoint /path/to/global_step_2
+```
+
+Internal cloud transfer interfaces, for the future assembled experiment:
+
+```bash
+bash infrastructure/7e_sft/part7E.sh checkpoint upload --cloud \
+  --checkpoint /path/to/global_step_2 --repo sclion/part7-7e-UNIQUE-RUN
+bash infrastructure/7e_sft/part7E.sh checkpoint restore --cloud \
+  --repo sclion/part7-7e-UNIQUE-RUN --revision FULL_40_HEX_UPLOAD_COMMIT \
+  --checkpoint /fresh/path/global_step_2
+```
+
+Use a new dedicated private dataset repository per upload. The receipt gives the
+immutable commit; the manifest travels with the full checkpoint. VM authentication
+uses the usual Hub credentials; pods use the mounted Secret. No token is printed.
+These helper commands are not yet a cloud-validated E2E procedure.
+
+Thirty-three targeted CPU tests pass, including pinned native configuration and
 factory checks with a fake encoder. Real tokenization, imports and GPU execution
 remain unverified. Agree hardware/spending before cloud execution. Source delivery
 can use authorized Git push/clone/pull or rsync for uncommitted source; future cloud

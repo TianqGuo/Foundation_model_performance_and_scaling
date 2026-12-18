@@ -6,8 +6,9 @@ Updated: 2026-12-17
 have been released after local evidence review. Optional 7E was selected on
 2026-11-08. On 2026-12-17 the user chose verl's SFT trainer to minimize custom
 training code and reuse the existing platform. Native SFT launcher/configuration, data adapter and source-contract CPU checks are
-implemented; the custom Ray Train worker/lock were removed. Cloud imports, actual
-training/sharding, guarded recovery and image/RayJob/E2E remain pending.
+implemented, together with checkpoint integrity, guarded resume and private Hub
+transfer helpers; the custom Ray Train worker/lock were removed. Cloud imports,
+actual training/sharding, restoration audits and image/RayJob/E2E remain pending.
 Other optional work requires a separate decision.
 
 This file records the current roadmap, acceptance and open decisions. Detailed
@@ -85,8 +86,9 @@ additional experiments.
 - **7E — Selected optional SFT:** use verl's dedicated SFT trainer and validate
   two-rank FSDP2 sharding/recovery. Reuse data preparation, platform and artifact
   conventions; adapt only where native SFT interfaces require it. The native launcher, raw-text adapter and
-  pinned configuration/source checks are implemented (21 targeted CPU tests). Next:
-  complete guarded recovery, image/RayJob integration and cloud validation. See [7E plan](documents/7E_PLAN.md) and
+  pinned configuration/source checks plus checkpoint/resume/Hub helpers are implemented
+  (33 targeted CPU tests). Next: restoration audits, image/RayJob integration and
+  cloud validation. See [7E plan](documents/7E_PLAN.md) and
   [runbook](documents/7E_RUNBOOK.md).
 - **Larger-model practice:** reuse configurable workload/model/resource settings;
   select model, hardware and budget and validate compatibility/memory first.

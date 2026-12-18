@@ -12,15 +12,16 @@ SFT uses labeled responses and supervised loss; it requires no RL rollout/reward
 cycle. Ray Train is not needed for this integration.
 
 Implemented: deterministic pair preparation/provenance, a thin native SFT launcher,
-resolved Hydra configuration, a raw-text dataset adapter, model staging/integrity
-and a model-free native import gate. The custom Ray Train worker and its independent
+resolved Hydra configuration, a raw-text dataset adapter, model staging/integrity,
+a model-free native import gate, native checkpoint manifests, guarded resume and
+private pinned Hub transfer helpers. The custom Ray Train worker and its independent
 109-package lock were removed. **Cloud imports, actual SFT sharding/training,
-guarded recovery, image/RayJob integration and E2E remain pending.** Do not provision
+restoration audits, image/RayJob integration and E2E remain pending.** Do not provision
 a VM yet.
 
 The November 8 Ray Train implementation was unverified prior work. The December 17
 switch keeps useful data/integrity helpers and delegates the training loop to verl.
-Twenty-one targeted CPU tests now pass, including real pinned YAML composition and
+Thirty-three targeted CPU tests now pass, including real pinned YAML composition and
 its dataset factory/import helper with a fake encoder. These tests load no model or
 real tokenizer and provide no GPU or training-state recovery evidence.
 
@@ -70,9 +71,16 @@ prove SFT runtime compatibility; the separate native import gate is cloud-pendin
 Native checkpoints live directly under `global_step_N/`, unlike RL's `actor/`
 subdirectory. They contain per-rank model, optimizer and extra state (scheduler/RNG),
 plus `data_0.pt` and `data_1.pt` for data-loader state. The native loader can warn and
-continue when a data file is missing: the future guarded restore must require the
-complete files, matching identities/topology and restoration audits. Saving is
-configured; resume is currently disabled. Hub transfer integration is still pending.
+continue when a data file is missing: the guard now requires the complete
+files and matching identities/topology before selecting native `resume_path`.
+After joined producer success, the launcher writes `sft_checkpoint_manifest.json`
+with payload hashes, data/model/source/config/lock/runtime/image identities.
+`--stop-after-step 2` creates a clean checkpoint-boundary producer, not an arbitrary
+crash simulation. Resume uses a fresh output directory and a final limit greater
+than the saved step. Cloud-only helpers upload to a new private dataset repository
+and restore an immutable commit into a fresh path with byte verification. Actual
+optimizer/scheduler/RNG/data and next-batch restoration audits are still pending;
+manifest/listing checks alone never set training-state recovery verified.
 
 ## Acceptance and remaining work
 
