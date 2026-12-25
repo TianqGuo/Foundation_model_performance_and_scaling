@@ -102,8 +102,8 @@ The initial runner requires 100 GiB free disk and retains its intermediate copie
 
 Acceptance requires cloud recovery audits. A resume flag, load message
 or file listing alone is insufficient. Capture image/model/data/artifact identity,
-exceptions and limitations. No resources are provisioned and no commits/pushes
-are authorized by this document.
+exceptions and limitations. This document does not authorize paid resources;
+follow the current Git workflow in [AGENTS.md](../AGENTS.md).
 
 ## Reviewed outcome
 

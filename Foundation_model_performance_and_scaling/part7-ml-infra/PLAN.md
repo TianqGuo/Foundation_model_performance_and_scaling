@@ -160,8 +160,8 @@ Keep the Q&A graphs; merge related questions and link to current operational doc
 - Keep model identity/tokenizer/prompt/resource settings configurable, but test
   compatibility, exported weights and memory for each new model/topology.
 - Agree hardware and spending cap before provisioning. All model/GPU execution
-  stays on cloud; local checks remain static/lightweight CPU. No Git staging,
-  commits or pushes without approval. Retain evidence before resource release.
+  stays on cloud; local checks remain static/lightweight CPU. Use the feature-branch
+  and pull-request workflow in [AGENTS.md](AGENTS.md). Retain evidence before resource release.
 
 Megatron, DeepSpeed, SGLang, continued pretraining, Kubeflow, Airflow, MLflow and
 OpenRLHF remain deferred interests, not committed implementation work.
