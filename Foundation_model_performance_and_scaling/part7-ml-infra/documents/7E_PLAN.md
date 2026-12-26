@@ -1,6 +1,6 @@
 # 7E — verl SFT and FSDP2
 
-Updated: 2026-12-17. Optional SFT selected; implementation direction revised.
+Updated: 2026-12-25. Optional SFT selected; native recovery evidence contract started.
 
 ## Decision and current status
 
@@ -81,6 +81,22 @@ than the saved step. Cloud-only helpers upload to a new private dataset reposito
 and restore an immutable commit into a fresh path with byte verification. Actual
 optimizer/scheduler/RNG/data and next-batch restoration audits are still pending;
 manifest/listing checks alone never set training-state recovery verified.
+
+The first restoration-audit increment adds `infrastructure/7e_sft/recovery_audit.py`:
+reuse the tested 7B typed, full-byte fingerprint function rather than copy the
+trainer or hash checkpoint filenames. Compare saved versus live model, Adam
+(including parameter groups), scheduler and native CPU/NumPy/Python/CUDA RNG
+state per rank. Require populated Adam moments, both ranks of the same positive
+step and verified checkpoint-manifest SHA-256, and all four matching component
+digests. Return rank-state-only evidence; a valid receipt does not itself show
+that native load ran. CPU fixtures exercise missing, altered, duplicate and stale
+state/receipts; a tiny real CPU BF16 tensor, scalar optimizer step and NumPy
+array exercise the shared encoder. On 2026-12-25, 29 7E tests (8 new), 24 7B
+checkpoint/recovery tests and 7 7C transfer tests passed on Python 3.12.16 /
+Torch 2.9.0+cpu / pinned verl source; prepare, check and check-config also passed.
+Next: capture actual native sharded states before any subsequent
+training/evaluation, preserve RNG, persist failures, coordinate rank failure, and
+separately compare loader/step and next batch. No new cloud or GPU evidence.
 
 ## Acceptance and remaining work
 
