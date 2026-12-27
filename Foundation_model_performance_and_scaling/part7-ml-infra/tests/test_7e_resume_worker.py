@@ -1,0 +1,279 @@
+"""CPU contracts for audited native SFT worker wiring, no GPU/model loading."""
+from contextlib import ExitStack
+import hashlib
+from importlib import import_module, util
+import json
+import os
+from pathlib import Path
+import sys
+import subprocess
+import socket
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+runner = import_module("infrastructure.7e_sft.run_7e")
+worker = import_module("infrastructure.7e_sft.resume_worker")
+hook = import_module("infrastructure.7e_sft.native_load_audit")
+config = import_module("infrastructure.7e_sft.config")
+checkpoint = worker.checkpoint
+SOURCE = os.environ.get("VERL_SFT_SOURCE")
+
+
+def payloads(root, step):
+    """Create inert complete native payload layout, without pickle or real weights."""
+    path = root / f"global_step_{step}"
+    path.mkdir(parents=True)
+    (root / "latest_checkpointed_iteration.txt").write_text(str(step))
+    (path / "huggingface").mkdir()
+    (path / "fsdp_config.json").write_text(json.dumps({"FSDP_version":2,"world_size":2}))
+    for name in ("config.json","tokenizer.json","tokenizer_config.json"):
+        (path / "huggingface" / name).write_text("{}")
+    for rank in (0,1):
+        (path / f"data_{rank}.pt").write_bytes(b"cpu fixture")
+        for kind in ("model","optim","extra_state"):
+            (path / f"{kind}_world_size_2_rank_{rank}.pt").write_bytes(b"cpu fixture")
+    return path
+
+
+def fixture(root):
+    """Use actual seal/identity code with synthetic data/model/package identities."""
+    cfg = config.SFTConfig(model_revision="a"*40)
+    runtime = dict(packages={"verl":"0.7.1","torch":"2.9.0+cu130"})
+    model = {"config.json":"b"*64}
+    image = "cloud-host; image identity pending packaging"
+    provenance = checkpoint.identity(cfg,"c"*64,model,runtime,image=image)
+    saved = payloads(root / "producer",2)
+    checkpoint.seal(saved,provenance)
+    return cfg,runtime,model,image,provenance,saved
+
+
+def write_receipts(directory, digest, *, variant="matched"):
+    """Persist exact rank filenames with synthetic typed fingerprint evidence."""
+    for rank in (0,1):
+        if variant == "missing" and rank == 1:
+            continue
+        record = dict(schema=1,rank=rank,world_size=2,step=2,manifest_sha256=digest,
+                      components={key:dict(expected="a"*64,actual="a"*64) for key in worker.audit.COMPONENTS},
+                      outcome="matched")
+        if rank == 1:
+            if variant == "stale":
+                record["manifest_sha256"] = "0"*64
+            if variant == "duplicate":
+                record["rank"] = 0
+            if variant == "mismatch":
+                record["components"]["rng"]["actual"] = "b"*64
+            if variant == "failed":
+                record["outcome"] = "capture-error"
+        directory.mkdir(parents=True,exist_ok=True)
+        (directory / f"rank_{rank}.json").write_text(json.dumps(record))
+
+
+class ResumeWorkerTests(unittest.TestCase):
+    def test_resume_command_and_full_parent_binding(self):
+        """Regular launch stays unchanged; explicit verified resume adds rank bootstrap."""
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            _, _, _, _, provenance, saved = fixture(root)
+            out = root / "new run"
+            controls, identity = worker.bind_resume(saved,provenance,4,out/"resume_audit")
+            self.assertEqual(controls,dict(resume_mode="resume_path",resume_from_path=str(saved),total_training_steps=4))
+            digest = hashlib.sha256((saved/checkpoint.MANIFEST).read_bytes()).hexdigest()
+            self.assertEqual(identity["manifest_sha256"],digest)
+            command = runner.native_command(out,python="/isolated/python",resume_audit=identity)
+            self.assertEqual(command[:7],["/isolated/python","-m","torch.distributed.run","--standalone","--nnodes=1","--nproc_per_node=2","-m"])
+            self.assertIn("infrastructure.7e_sft.resume_worker",command)
+            self.assertIn(str(out/"resume_audit"),command)
+            self.assertIn(str(saved),command)
+            self.assertIn(digest,command)
+            self.assertNotIn("verl.trainer.sft_trainer",command)
+            self.assertIn("verl.trainer.sft_trainer",runner.native_command(out))
+            self.assertNotIn("--resume-root",runner.native_command(out))
+
+    def test_tampered_checkpoint_or_changed_identity_never_bound(self):
+        """Byte and provenance checks must finish before a worker can be commanded."""
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            _, _, _, _, provenance, saved = fixture(root)
+            for changed in ({**provenance,"bundle_sha256":"0"*64},provenance):
+                if changed is provenance:
+                    (saved/"data_1.pt").write_bytes(b"changed")
+                with self.assertRaises(ValueError):
+                    worker.bind_resume(saved,changed,4,root/"resume_audit")
+
+    def test_manifest_change_during_binding_rejected(self):
+        """Digest is bound to the same manifest the parent verified."""
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            _, _, _, _, provenance, saved = fixture(root)
+            original = checkpoint.resume_settings
+            def mutate(*args):
+                value = original(*args)
+                manifest = saved/checkpoint.MANIFEST
+                manifest.write_bytes(manifest.read_bytes()+b" ")
+                return value
+            with patch.object(checkpoint,"resume_settings",side_effect=mutate):
+                with self.assertRaisesRegex(ValueError,"changed during verification"):
+                    worker.bind_resume(saved,provenance,4,root/"resume_audit")
+
+    @unittest.skipUnless(util.find_spec("omegaconf"),"requires CPU OmegaConf")
+    def test_each_worker_installs_hook_before_native_hydra_main(self):
+        """Both simulated torchrun children bind matching config and delegate once."""
+        from omegaconf import OmegaConf
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            _, _, _, _, provenance, saved = fixture(root)
+            output = root/"new run"; output.mkdir()
+            controls, identity = worker.bind_resume(saved,provenance,4,output/"resume_audit")
+            OmegaConf.save(OmegaConf.create(dict(trainer=controls)),output/"resolved_config.yaml")
+            for rank in ("0","1"):
+                events = []
+                previous_argv = sys.argv
+                native = SimpleNamespace(main=lambda:events.append(("native",list(sys.argv))))
+                with patch.object(hook,"install_cloud_hook",side_effect=lambda **kw:events.append(("hook",kw))), \
+                        patch.dict(sys.modules,{"verl.trainer.sft_trainer":native}):
+                    worker.run_worker(**identity,config_directory=output,
+                                      environ=dict(WORLD_SIZE="2",RANK=rank,LOCAL_RANK=rank))
+                self.assertEqual(events[0],("hook",identity))
+                self.assertEqual(events[1][0],"native")
+                self.assertEqual(events[1][1][1:],["--config-path",str(output),"--config-name","resolved_config"])
+                self.assertIs(sys.argv,previous_argv)
+
+    @unittest.skipUnless(util.find_spec("omegaconf"),"requires CPU OmegaConf")
+    def test_invalid_topology_or_config_does_not_install_hook(self):
+        """A wrong native path/step, stale digest or non-torchrun process fails closed."""
+        from omegaconf import OmegaConf
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            _, _, _, _, provenance, saved = fixture(root)
+            output = root/"new"; output.mkdir()
+            controls, identity = worker.bind_resume(saved,provenance,4,output/"resume_audit")
+            valid = dict(WORLD_SIZE="2",RANK="0",LOCAL_RANK="0")
+            with patch.object(hook,"install_cloud_hook") as install:
+                for settings, env, spec in [
+                    (controls,{},identity),
+                    (controls,valid,{**identity,"manifest_sha256":"0"*64}),
+                    ({**controls,"resume_mode":"auto"},valid,identity),
+                    ({**controls,"resume_from_path":str(root/"global_step_3")},valid,identity),
+                    ({**controls,"total_training_steps":2},valid,identity),
+                    (controls,valid,{**identity,"directory":str(root/"other")}),
+                ]:
+                    OmegaConf.save(OmegaConf.create(dict(trainer=settings)),output/"resolved_config.yaml")
+                    with self.assertRaises((ValueError,RuntimeError)):
+                        worker.run_worker(**spec,config_directory=output,environ=env)
+                install.assert_not_called()
+
+    def test_receipt_gate_rejects_partial_stale_duplicate_failed_and_mismatched(self):
+        """Zero exit is insufficient: only exactly two current matched ranks count."""
+        for variant in ("matched","missing","stale","duplicate","mismatch","failed"):
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as d:
+                directory=Path(d)/"resume_audit"
+                write_receipts(directory,"a"*64,variant=variant)
+                if variant == "matched":
+                    result=worker.verify_receipts(directory=directory,step=2,manifest_sha256="a"*64)
+                    self.assertTrue(result["rank_state_match"])
+                    self.assertFalse(result["training_state_recovery_verified"])
+                else:
+                    with self.assertRaises((ValueError,RuntimeError)):
+                        worker.verify_receipts(directory=directory,step=2,manifest_sha256="a"*64)
+
+    @unittest.skipUnless(util.find_spec("torch") and util.find_spec("omegaconf"),
+                         "requires CPU Torch and OmegaConf")
+    def test_real_two_process_torchrun_bootstrap_with_inert_native_trainer(self):
+        """Run real torchrun children through bootstrap CLI; native GPU work is stubbed."""
+        from omegaconf import OmegaConf
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); out=root/"new"; out.mkdir()
+            _,_,_,_,provenance,saved=fixture(root)
+            controls,identity=worker.bind_resume(saved,provenance,4,out/"resume_audit")
+            OmegaConf.save(OmegaConf.create(dict(trainer=controls)),out/"resolved_config.yaml")
+            # Inject only the GPU hook and native trainer seams in each actual child.
+            (root/"probe_worker.py").write_text(
+                "import os, sys, json\n"
+                "from pathlib import Path\n"
+                "from importlib import import_module\n"
+                "from types import SimpleNamespace\n"
+                "worker=import_module('infrastructure.7e_sft.resume_worker')\n"
+                "hook=import_module('infrastructure.7e_sft.native_load_audit')\n"
+                "events=[]\n"
+                "hook.install_cloud_hook=lambda **kw:events.append(('hook',str(kw['root'])))\n"
+                "def main():\n"
+                "    events.append(('native',sys.argv[1:]))\n"
+                "    output=Path(sys.argv[2])\n"
+                "    (output/('probe_'+os.environ['RANK']+'.json')).write_text(json.dumps(events))\n"
+                "sys.modules['verl.trainer.sft_trainer']=SimpleNamespace(main=main)\n"
+                "worker.main()\n")
+            command=runner.native_command(out,resume_audit=identity)
+            command[7]="probe_worker"
+            # Local static rendezvous avoids container hostname lookup; the
+            # production standalone command remains covered by the argv test.
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1",0))
+                port=listener.getsockname()[1]
+            command[3:4]=["--rdzv_backend=static","--master_addr=127.0.0.1",f"--master_port={port}"]
+            env=dict(os.environ,PYTHONPATH=os.pathsep.join([str(root),str(runner.ROOT)]),
+                     CUDA_VISIBLE_DEVICES="",OMP_NUM_THREADS="1")
+            try:
+                process=subprocess.run(command,env=env,text=True,capture_output=True,timeout=45)
+            except subprocess.TimeoutExpired as exc:
+                self.fail(f"CPU torchrun rendezvous timed out: {exc.stderr!r}")
+            self.assertEqual(process.returncode,0,process.stdout+process.stderr)
+            for rank in (0,1):
+                events=json.loads((out/f"probe_{rank}.json").read_text())
+                self.assertEqual(events,[["hook",str(saved)],["native",["--config-path",str(out),
+                                  "--config-name","resolved_config"]]])
+
+    @unittest.skipUnless(util.find_spec("omegaconf"),"requires CPU OmegaConf")
+    def test_parent_launch_gates_checkpoint_sealing_on_rank_receipts(self):
+        """Exercise the real launcher with inert subprocess/runtime and real manifests."""
+        from omegaconf import OmegaConf
+        gate = import_module("infrastructure.7e_sft.runtime_check")
+        for variant,code in (("matched",0),("missing",0),("matched",1),("fresh",0)):
+            with self.subTest(variant=variant,code=code), tempfile.TemporaryDirectory() as d:
+                root = Path(d); out = root/"new"
+                cfg,runtime,model,image,_,saved = fixture(root)
+                resume = None if variant == "fresh" else saved
+                events=[]
+                def fake_process(command,**kwargs):
+                    events.append(command)
+                    launch=json.loads((out/"launch.json").read_text())
+                    audit_spec=launch["resume_audit"]
+                    if audit_spec:
+                        write_receipts(Path(audit_spec["directory"]),audit_spec["manifest_sha256"],variant=variant)
+                    payloads(out/"checkpoints",4)
+                    proc=Mock()
+                    proc.__enter__=Mock(return_value=proc)
+                    proc.__exit__=Mock(return_value=False)
+                    proc.stdout=["CPU fixture process\n"]
+                    proc.wait.return_value=code
+                    return proc
+                with ExitStack() as stack:
+                    stack.enter_context(patch.object(runner,"require_cloud_context",return_value=image))
+                    stack.enter_context(patch.object(runner,"read_bundle",return_value=({},cfg,"c"*64)))
+                    stack.enter_context(patch.object(runner,"verify_verl_source",return_value={"commit":config.VERL_COMMIT}))
+                    stack.enter_context(patch.object(gate,"check_runtime",return_value=runtime))
+                    stack.enter_context(patch.object(runner,"stage_model",return_value={"files":model}))
+                    stack.enter_context(patch.object(runner,"compose_config",return_value=OmegaConf.create({"trainer":{}})))
+                    stack.enter_context(patch.dict(os.environ,{"POD_UID":""}))
+                    stack.enter_context(patch.dict(sys.modules,{"torch":SimpleNamespace(cuda=SimpleNamespace(
+                        is_available=lambda:True,device_count=lambda:2)),
+                        "huggingface_hub":SimpleNamespace(HfApi=lambda:SimpleNamespace(
+                            model_info=lambda *args,**kw:SimpleNamespace(sha=cfg.model_revision)))}))
+                    stack.enter_context(patch("subprocess.Popen",side_effect=fake_process))
+                    if variant == "missing" or code:
+                        with self.assertRaises(RuntimeError):
+                            runner.launch(root/"bundle",out,source=root/"verl",resume_from=resume)
+                    else:
+                        result=runner.launch(root/"bundle",out,source=root/"verl",resume_from=resume)
+                        self.assertTrue(result["checkpoint_integrity_verified"])
+                    status=json.loads((out/"run_status.json").read_text())
+                    self.assertEqual(status["rank_state_match"],variant=="matched" and code==0)
+                    self.assertFalse(status["training_state_recovery_verified"])
+                    self.assertEqual((out/"checkpoints/global_step_4"/checkpoint.MANIFEST).exists(),
+                                     variant!="missing" and code==0)
+                    self.assertEqual(len(events),1)
+
+
+if __name__ == "__main__":
+    unittest.main()
