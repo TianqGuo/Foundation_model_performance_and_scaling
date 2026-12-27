@@ -1,7 +1,7 @@
 """Opt-in audit at the pinned native FSDP2 manager's load boundary.
 
-No training loop or launcher changes. Install only in a future explicitly
-configured resume worker after the parent verifies its trusted local manifest.
+No training loop changes. Install only in the explicitly configured resume
+worker after the parent verifies its trusted local manifest.
 CPU tests inject inert payload and collective seams; real GPU capture is pending.
 """
 from functools import wraps
@@ -149,7 +149,7 @@ def install_load_hook(manager_class, *, root, step, manifest_sha256, capture, pe
 
 
 def install_cloud_hook(*, root, step, manifest_sha256, directory):
-    """Opt-in adapter for pinned native FSDP2 GPU manager; not invoked by launcher yet.
+    """Opt-in adapter for pinned native FSDP2 GPU manager in resume workers.
 
     Parent must verify source, trusted checkpoint and provenance first. Use local
     DTensor shards and CUDA rank device, never gather full parameters or update RNG.
