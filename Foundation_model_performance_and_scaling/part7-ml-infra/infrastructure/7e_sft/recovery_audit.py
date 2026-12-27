@@ -24,30 +24,43 @@ def _validate_identity(rank, world_size, step, manifest_sha256):
         raise ValueError("Expected the verified checkpoint manifest SHA-256")
 
 
-def _validate_components(state):
-    """Reject incomplete native model/Adam/scheduler/CUDA RNG states before hashing.
+def validate_component(name, state):
+    """Require the expected native component shape before a full typed hash.
 
-    These shape checks establish required evidence presence, not numerical
-    validity, sharding, or actual restoration. Fingerprints cover the complete
-    supplied subtrees, including optimizer parameter groups and RNG payloads.
+    Does not prove numerical validity or sharding. This single-component API
+    lets a load-boundary audit release each checkpoint shard before the next.
     """
+    if name in ("model", "scheduler"):
+        if not isinstance(state, dict) or not state:
+            raise ValueError(f"Missing nonempty {name} state")
+    elif name == "optimizer":
+        if not isinstance(state, dict) or not isinstance(state.get("state"), dict) or not state["state"]:
+            raise ValueError("Missing populated Adam state")
+        if not isinstance(state.get("param_groups"), list) or not state["param_groups"]:
+            raise ValueError("Missing Adam parameter groups")
+        if any(not isinstance(entry, dict) or not ADAM_KEYS <= entry.keys()
+               or any(entry[key] is None for key in ADAM_KEYS)
+               for entry in state["state"].values()):
+            raise ValueError("Missing Adam moments/steps")
+    elif name == "rng":
+        if not isinstance(state, dict) or not RNG_KEYS <= state.keys() or any(state[key] is None for key in RNG_KEYS):
+            raise ValueError("Missing native CPU/NumPy/Python/CUDA RNG state")
+    else:
+        raise ValueError("Unknown native SFT recovery component")
+
+
+def component_digest(name, state, encoder=None):
+    """Validate and hash one entire component without copying the other shards."""
+    validate_component(name, state)
+    return shared.fingerprint(state, encoder)
+
+
+def _validate_components(state):
+    """Reject an incomplete inventory and each invalid component before hashing."""
     if not isinstance(state, dict) or set(state) != set(COMPONENTS):
         raise ValueError("Native SFT recovery component inventory differs")
-    for name in ("model", "scheduler"):
-        if not isinstance(state[name], dict) or not state[name]:
-            raise ValueError(f"Missing nonempty {name} state")
-    opt = state["optimizer"]
-    if not isinstance(opt, dict) or not isinstance(opt.get("state"), dict) or not opt["state"]:
-        raise ValueError("Missing populated Adam state")
-    if not isinstance(opt.get("param_groups"), list) or not opt["param_groups"]:
-        raise ValueError("Missing Adam parameter groups")
-    if any(not isinstance(entry, dict) or not ADAM_KEYS <= entry.keys()
-           or any(entry[key] is None for key in ADAM_KEYS)
-           for entry in opt["state"].values()):
-        raise ValueError("Missing Adam moments/steps")
-    rng = state["rng"]
-    if not isinstance(rng, dict) or not RNG_KEYS <= rng.keys() or any(rng[key] is None for key in RNG_KEYS):
-        raise ValueError("Missing native CPU/NumPy/Python/CUDA RNG state")
+    for name, component in state.items():
+        validate_component(name, component)
 
 
 def compare_rank_restore(*, rank, world_size, step, manifest_sha256,
@@ -71,6 +84,24 @@ def compare_rank_restore(*, rank, world_size, step, manifest_sha256,
                     {name: actual[name] for name in COMPONENTS}, encoder))
 
 
+def validate_rank_receipt(receipt, *, step, manifest_sha256):
+    """Validate one receipt's schema, checkpoint identity and digest inventory."""
+    if not isinstance(receipt, dict) or type(receipt.get("schema")) is not int or receipt["schema"] != 1:
+        raise ValueError("Invalid rank restoration receipt schema")
+    rank = receipt.get("rank")
+    _validate_identity(rank, receipt.get("world_size"), receipt.get("step"), receipt.get("manifest_sha256"))
+    if receipt["step"] != step or receipt["manifest_sha256"] != manifest_sha256:
+        raise ValueError("Rank restoration receipt belongs to a different checkpoint")
+    parts = receipt.get("components")
+    if not isinstance(parts, dict) or set(parts) != set(COMPONENTS):
+        raise ValueError("Rank restoration component inventory differs")
+    for pair in parts.values():
+        if not isinstance(pair, dict) or set(pair) != {"expected", "actual"} or any(
+                not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value) for value in pair.values()):
+            raise ValueError("Malformed rank restoration fingerprint")
+    return rank, parts
+
+
 def verify_rank_receipts(receipts, *, step, manifest_sha256):
     """Require exactly two same-checkpoint receipts with four matching digests.
 
@@ -85,23 +116,10 @@ def verify_rank_receipts(receipts, *, step, manifest_sha256):
         raise ValueError("Require exactly two rank restoration receipts")
     ranks = set()
     for receipt in receipts:
-        if not isinstance(receipt, dict) or type(receipt.get("schema")) is not int or receipt["schema"] != 1:
-            raise ValueError("Invalid rank restoration receipt schema")
-        rank = receipt.get("rank")
-        _validate_identity(rank, receipt.get("world_size"), receipt.get("step"), receipt.get("manifest_sha256"))
+        rank, parts = validate_rank_receipt(receipt, step=step, manifest_sha256=manifest_sha256)
         if rank in ranks:
             raise ValueError("Duplicate rank restoration receipt")
         ranks.add(rank)
-        if receipt["step"] != step or receipt["manifest_sha256"] != manifest_sha256:
-            raise ValueError("Rank restoration receipt belongs to a different checkpoint")
-        parts = receipt.get("components")
-        if not isinstance(parts, dict) or set(parts) != set(COMPONENTS):
-            raise ValueError("Rank restoration component inventory differs")
-        for pair in parts.values():
-            if not isinstance(pair, dict) or set(pair) != {"expected", "actual"} or any(
-                    not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
-                    for value in pair.values()):
-                raise ValueError("Malformed rank restoration fingerprint")
         try:
             shared.require_matches(parts)
         except RuntimeError as error:
