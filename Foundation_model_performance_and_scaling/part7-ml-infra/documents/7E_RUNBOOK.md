@@ -1,9 +1,8 @@
 # 7E runbook — native verl SFT
 
-Updated: 2026-12-17. Native launcher/configuration and CPU checks are implemented;
-checkpoint integrity/resume/Hub helpers also exist. Cloud imports, training/sharding,
-state-restoration audits, image/RayJob and E2E remain
-pending. No new instance is needed yet. See [7E plan](7E_PLAN.md) for acceptance.
+Updated: 2026-12-27. Native launcher/configuration, checkpoint integrity and
+audited resume-worker wiring have CPU checks. Cloud imports, real
+training/sharding, complete recovery, image/RayJob and E2E remain pending. No new instance is needed yet. See [7E plan](7E_PLAN.md) for acceptance.
 
 ## Available CPU commands
 
@@ -46,7 +45,8 @@ Native cloud launcher                         [GPU verification pending]
   -> verify bundle/source; model-free native import gate
   -> resolve immutable model revision; stage and verify assets
   -> save configuration/identities; torchrun with two ranks
-       -> verl.trainer.sft_trainer
+       -> baseline: verl.trainer.sft_trainer
+       -> resume: resume_worker -> install audit hook -> verl.trainer.sft_trainer
        -> RawSFTDataset -> native collator/loss/FSDP2/checkpoint handler
 
 Future cloud E2E                              [not implemented]
@@ -63,6 +63,7 @@ Future cloud E2E                              [not implemented]
 | `config/sft_smoke.yaml` | Native FSDP2/data/optimizer/checkpoint overlay. |
 | `run_7e.py` | Bundle/source checks, pinned model staging, Hydra composition and native torchrun delegation. |
 | `checkpoint.py` | Flat native checkpoint layout, manifests, byte integrity, resume guards and cloud-only private Hub transfers. |
+| `resume_worker.py`, `native_load_audit.py` | Resume-only child bootstrap, manifest binding, native load hook and two-rank receipt verification. |
 | `runtime_check.py` | Model-free native imports/API and tiny CPU collator check, executed on cloud. |
 | `environment/requirements.in` | Reuses the accepted 7A lock as an initial SFT candidate. |
 | `environment/source_contract.json` | Reviewed upstream file hashes and exact verl commit. |
@@ -73,8 +74,15 @@ Native checkpoints have per-rank model/optimizer/extra and loader files directly
 `global_step_N/`; RL `actor/` assumptions cannot be reused unchanged. The launcher
 seals completed checkpoints after both native processes exit successfully. Its
 `--stop-after-step 2` and `--resume-from PATH` controls support a bounded recovery
-experiment; actual restoration audits and E2E orchestration are still pending.
-A controlled boundary stop does not simulate an arbitrary crash.
+experiment. The explicit resume path now requires both rank receipts: the launcher
+records the manifest SHA-256 and saved step in `launch.json`, invokes the
+resume bootstrap in each child, preserves `resume_audit/rank_0.json` and
+`resume_audit/rank_1.json`, and verifies matching component fingerprints before
+sealing new checkpoints. Inspect `run_status.json` and `training.log` if
+torchrun fails or receipts do not match. A zero exit or `rank_state_match=true`
+alone is not proof of complete training-state recovery. Actual native GPU
+restoration, data-loader position and next-batch verification and E2E orchestration
+remain pending. A controlled boundary stop does not simulate an arbitrary crash.
 
 Verify a sealed native checkpoint without loading tensors:
 
@@ -98,8 +106,9 @@ immutable commit; the manifest travels with the full checkpoint. VM authenticati
 uses the usual Hub credentials; pods use the mounted Secret. No token is printed.
 These helper commands are not yet a cloud-validated E2E procedure.
 
-Thirty-three targeted CPU tests pass, including pinned native configuration and
-factory checks with a fake encoder. Real tokenization, imports and GPU execution
+Targeted CPU checks cover pinned native configuration, factory checks with a
+fake encoder, manifest/receipt failures, and resume-only launch delegation. See
+[7E plan](7E_PLAN.md) for scope and current verification. Real tokenization, imports and GPU execution
 remain unverified. Agree hardware/spending before cloud execution. Source delivery
 can use authorized Git push/clone/pull or rsync for uncommitted source; future cloud
 E2E should prepare data from the clone and retain checkpoints directly on private

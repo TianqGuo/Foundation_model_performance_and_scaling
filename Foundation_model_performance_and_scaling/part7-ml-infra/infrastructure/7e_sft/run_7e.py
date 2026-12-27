@@ -210,11 +210,23 @@ def compose_config(source, bundle, model, output, config):
     return native
 
 
-def native_command(config_directory, *, python=sys.executable):
-    """Return argv for two-rank native torchrun; no shell, Ray Train or copied loop."""
-    return [python,"-m","torch.distributed.run","--standalone","--nnodes=1",
-            "--nproc_per_node=2","-m","verl.trainer.sft_trainer",
-            "--config-path",str(config_directory),"--config-name","resolved_config"]
+def native_command(config_directory, *, python=sys.executable, resume_audit=None):
+    """Return two-rank torchrun argv; resume alone uses the audit bootstrap.
+
+    The bootstrap installs the native load hook in each worker process before
+    delegating to the unchanged native Hydra entrypoint.
+    """
+    command = [python,"-m","torch.distributed.run","--standalone","--nnodes=1",
+               "--nproc_per_node=2","-m"]
+    if resume_audit is None:
+        return command + ["verl.trainer.sft_trainer","--config-path",str(config_directory),
+                          "--config-name","resolved_config"]
+    return command + ["infrastructure.7e_sft.resume_worker",
+                      "--resume-root",resume_audit["root"],
+                      "--saved-step",str(resume_audit["step"]),
+                      "--manifest-sha256",resume_audit["manifest_sha256"],
+                      "--receipt-dir",resume_audit["directory"],
+                      "--config-path",str(config_directory)]
 
 
 def require_cloud_context():
@@ -243,7 +255,8 @@ def launch(bundle, output, *, source, model_revision=None, resume_from=None, sto
     model/optimizer/extra and dataloader state. Optional resume_from requires a
     complete byte-verified matching manifest; stop_after_step supports a bounded
     checkpoint-boundary producer. Seal checkpoints only after joined success.
-    Actual state-restoration audits and GPU verification remain pending.
+    Audited resume workers and parent receipt gating are wired; actual GPU
+    state-restoration and data/next-batch verification remain pending.
     """
     import subprocess
     image = require_cloud_context()
@@ -290,16 +303,22 @@ def launch(bundle, output, *, source, model_revision=None, resume_from=None, sto
     provenance = checkpoint.identity(config,bundle_hash,snapshot["files"],runtime,image=image)
     final_step = stop_after_step or config.total_steps
     native.trainer.total_training_steps = final_step
+    resume_audit = None
     if resume_from is not None:
-        for key,value in checkpoint.resume_settings(resume_from,provenance,final_step).items():
+        worker = import_module("infrastructure.7e_sft.resume_worker")
+        resume_controls, resume_audit = worker.bind_resume(resume_from, provenance, final_step,
+                                                            output/"resume_audit")
+        if resume_audit["step"] != saved["step"]:
+            raise ValueError("Resume checkpoint changed after the initial identity check")
+        for key,value in resume_controls.items():
             native.trainer[key] = value
     from omegaconf import OmegaConf
     OmegaConf.save(native, output/"resolved_config.yaml")
-    command = native_command(output)
+    command = native_command(output, resume_audit=resume_audit)
     (output/"launch.json").write_text(json.dumps(dict(config=asdict(config),bundle_sha256=bundle_hash,
         source_commit=contract["commit"],image=image,runtime=runtime,model=snapshot,command=command,
         checkpoint_identity=provenance,resume_from=str(resume_from) if resume_from is not None else None,
-        training_state_recovery_verified=False),indent=2)+"\n")
+        resume_audit=resume_audit,training_state_recovery_verified=False),indent=2)+"\n")
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT),str(source),os.environ.get("PYTHONPATH", "")]),
                HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1",PYTHONUNBUFFERED="1")
     print(f"Launching native verl SFT; retained log: {output/'training.log'}",flush=True)
@@ -311,11 +330,22 @@ def launch(bundle, output, *, source, model_revision=None, resume_from=None, sto
                 print(line,end="",flush=True)
             code = process.wait()
     status = dict(native_exit_code=code,training_state_recovery_verified=False,
-                  checkpoint_integrity_verified=False,
-                  scope="native launch only; GPU/sharding/recovery evidence requires review")
+                  checkpoint_integrity_verified=False, resume_requested=resume_audit is not None,
+                  rank_state_match=False,
+                  scope="native rank-state audit only on resume; trainer step, data/next-batch and GPU evidence require review")
     (output/"run_status.json").write_text(json.dumps(status,indent=2)+"\n")
     if code:
         raise RuntimeError("Native SFT failed; inspect retained training.log")
+    if resume_audit is not None:
+        try:
+            evidence = worker.verify_receipts(directory=resume_audit["directory"],
+                        step=resume_audit["step"], manifest_sha256=resume_audit["manifest_sha256"])
+        except Exception as exc:
+            status["resume_audit_error"] = type(exc).__name__
+            (output/"run_status.json").write_text(json.dumps(status,indent=2)+"\n")
+            raise RuntimeError("Native resume exited without two matching audit receipts") from exc
+        status.update(evidence)
+        (output/"run_status.json").write_text(json.dumps(status,indent=2)+"\n")
     sealed = []
     for path in sorted((output/"checkpoints").glob("global_step_*")):
         manifest = checkpoint.seal(path,provenance)
