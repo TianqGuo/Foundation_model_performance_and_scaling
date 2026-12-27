@@ -1,6 +1,6 @@
 # 7E — verl SFT and FSDP2
 
-Updated: 2026-12-25. Optional SFT selected; native recovery evidence contract started.
+Updated: 2026-12-26. Optional SFT selected; native load-boundary audit adapter CPU-tested.
 
 ## Decision and current status
 
@@ -94,9 +94,32 @@ state/receipts; a tiny real CPU BF16 tensor, scalar optimizer step and NumPy
 array exercise the shared encoder. On 2026-12-25, 29 7E tests (8 new), 24 7B
 checkpoint/recovery tests and 7 7C transfer tests passed on Python 3.12.16 /
 Torch 2.9.0+cpu / pinned verl source; prepare, check and check-config also passed.
-Next: capture actual native sharded states before any subsequent
-training/evaluation, preserve RNG, persist failures, coordinate rank failure, and
-separately compare loader/step and next batch. No new cloud or GPU evidence.
+The second increment introduces `infrastructure/7e_sft/native_load_audit.py`,
+an opt-in wrapper for the pinned native `FSDPCheckpointManager.load_checkpoint`.
+It delegates native load exactly once, then captures model and Adam state in the
+native sharded context, separately hashes each saved rank payload against its
+live state, and compares scheduler and the immediately captured CPU/NumPy/Python/
+CUDA RNG. The parent must first verify the trusted checkpoint manifest and
+provenance; the adapter binds each local rank payload to that same manifest and
+checks bytes before any deserialization. One shard is compared at a time; the
+full tensor payload is not retained in the receipt. RNG is restored in `finally`.
+The wrapper persists a rank receipt or failure before reducing the post-load
+failure flag across surviving ranks; if any rank fails, neither returns to the
+trainer successfully. Native loader failures do not enter a new post-load
+collective; process-group/torchrun supervision is still required for crashes,
+timeouts or failed collectives. Local checkpoints must be retained while audited.
+
+Verified on 2026-12-26: 40 tests under `test_7e*.py` (11 new: manifest/rank bytes,
+actual tiny CPU torch serialization, load ordering, RNG restoration, failure
+persistence, peer failure, and the exact pinned native loader signature); 24 7B
+checkpoint/recovery and 7 7C transfer tests passed. `part7E.sh prepare`, `train
+--check` and `train --check-config` ran on the pinned upstream commit. The
+collective tests use injected CPU seams, not a real two-rank CUDA process group.
+The cloud installer is **not wired into the launcher yet**; native load hooks,
+DTensor/Adam GPU sharding, real rank agreement and recovery are unverified. Next:
+wire the opt-in resume-worker hook with manifest/provenance and retained receipt
+paths, then separately audit trainer step, loader position and next batch. No new
+cloud or GPU evidence.
 
 ## Acceptance and remaining work
 
