@@ -1,6 +1,7 @@
 # 7E — verl SFT and FSDP2
 
-Updated: 2026-12-26. Optional SFT selected; native load-boundary audit adapter CPU-tested.
+Updated: 2026-12-27. Optional SFT selected; audited resume-worker wiring and
+parent receipt gate CPU-tested, GPU execution pending.
 
 ## Decision and current status
 
@@ -115,11 +116,30 @@ persistence, peer failure, and the exact pinned native loader signature); 24 7B
 checkpoint/recovery and 7 7C transfer tests passed. `part7E.sh prepare`, `train
 --check` and `train --check-config` ran on the pinned upstream commit. The
 collective tests use injected CPU seams, not a real two-rank CUDA process group.
-The cloud installer is **not wired into the launcher yet**; native load hooks,
-DTensor/Adam GPU sharding, real rank agreement and recovery are unverified. Next:
-wire the opt-in resume-worker hook with manifest/provenance and retained receipt
-paths, then separately audit trainer step, loader position and next batch. No new
-cloud or GPU evidence.
+The third increment wires the audit into the explicit `--resume-from` path.
+The parent binds the verified checkpoint manifest SHA-256 and saved step to the
+resolved native config. Ordinary baseline and interrupted-producer runs still
+invoke the native trainer directly. On resume, each torchrun child first verifies
+the manifest/config identity, installs the existing FSDP manager load hook, then
+calls verl's unchanged Hydra main. This is necessary because patching a class in
+the parent process cannot patch a fresh torchrun interpreter. Both ranks retain
+separate JSON receipts under `resume_audit/`. After joined success, the parent
+must validate both matching receipts for the exact saved manifest before sealing
+new checkpoints. Missing, stale, duplicate or failed rank receipts reject the run
+even if torchrun exits zero. `rank_state_match` does not set
+`training_state_recovery_verified`.
+
+On 2026-12-27, 48 7E tests (8 new), 24 7B and 7 checkpoint-transfer
+regression tests passed with the pinned upstream source. CPU contract tests cover
+manifest binding, two workers, failed/missing/stale rank
+receipts, actual launcher sealing order with inert subprocess/model seams, and
+real local two-process torchrun with an inert native trainer and hook (static
+loopback rendezvous; standalone rendezvous timed out in the CPU container).
+The production standalone command remains unchanged and is covered by argv
+checks; this does not verify CUDA/NCCL, DTensor/Adam sharding, real native
+restoration or trainer step/data-loader position. Next: trainer step,
+loader position and next-batch audit, then GPU verification. No new cloud or GPU
+evidence.
 
 ## Acceptance and remaining work
 
