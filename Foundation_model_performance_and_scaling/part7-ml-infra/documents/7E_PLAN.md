@@ -1,7 +1,7 @@
 # 7E — verl SFT and FSDP2
 
-Updated: 2026-12-27. Optional SFT selected; audited resume-worker wiring and
-parent receipt gate CPU-tested, GPU execution pending.
+Updated: 2026-12-28. Optional SFT selected; native load receipt gate and passive
+consumed-batch contract CPU-tested, launcher/GPU recovery validation pending.
 
 ## Decision and current status
 
@@ -160,8 +160,35 @@ with inert engine and real rank-partitioned loaders shows audit-on/off next
 batch and RNG equality at mid-epoch and exhaustion. Missing/mismatched data,
 wrong steps and missing receipts reject the run. These checks do not exercise
 the native GPU trainer or prove actual baseline/resumed batch equality.
-Next: passively record and compare the actual consumed training batch against
-the uninterrupted run (no peek), then image/RayJob and GPU validation.
+The fifth increment adds a passive consumed-batch audit contract in
+`infrastructure/7e_sft/consumed_batch_audit.py`. Wrap the existing native
+`SFTTrainer.fit` only to intercept its training-client `train_batch(data=data)`
+call at saved step + 1. Capture the actual input IDs, positions and loss mask
+(and attention mask if present) before the client can mutate them; persist
+the receipt only once that native call returns. Hash each logical jagged
+sequence including its representation, lengths, dtype and order; no raw
+tokens, sampler peeking, extra iteration or training-loop replacement.
+Require two baseline and two resumed rank receipts for the same workload
+identity/step and sealed resume manifest. A match alone never sets full
+recovery verified. Launcher wiring and workload-identity binding remain
+separate follow-up work; this increment does not change GPU launches.
+
+A CPU fixture executes pinned verl's actual fit method and TensorDict helpers,
+with a real tiny rank-partitioned StatefulDataLoader and inert training client.
+Mid-epoch step-2→3 batch fingerprints match both ranks. At an exact
+two-batches-per-epoch boundary, rank 1's resumed step-3 input IDs differ from
+the uninterrupted baseline. Audit-on/off inputs and RNG agree within each run,
+so this is not a side effect of the new hook. The saved loader state shows
+`_iterator_finished=False` and a fully consumed sampler cursor: saving occurs
+before the loop observes StopIteration. Native fit starts at
+`global_step // steps_per_epoch` and resets the sampler epoch, while torchdata
+can fast-forward the restored cursor; skipping a newly selected epoch is a
+plausible cause, not yet verified for the cloud configuration. The comparator
+rejects the observed boundary mismatch. This is CPU fixture evidence, not a
+real GPU bug report, and the negative test does not fix native behavior.
+Next: diagnose and resolve this boundary case without changing native semantics,
+then wire baseline/resume receipt creation and parent comparison, image/RayJob
+and approved two-GPU validation.
 
 ## Acceptance and remaining work
 
