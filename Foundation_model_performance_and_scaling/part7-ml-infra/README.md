@@ -6,8 +6,9 @@ forward Qwen2.5-Math-1.5B and MATH from Part 5.
 **Status:** core 7A–7D is complete at the measured scope: two-rank sharded
 post-training, same-host checkpoint recovery, Kubernetes training and single-GPU
 serving with same-node worker recovery. Optional 7E has a native verl SFT launcher,
-data adapter, resume-only rank audit wiring and CPU checks; actual cloud
-training and complete recovery remain pending. Broader
+data adapter and CPU-tested resume audits for rank state, trainer step and
+queued loader state. Actual cloud training, next-batch and complete recovery
+remain pending. Broader
 scaling/shared-pool work
 remains optional. See [PLAN.md](PLAN.md) for implementation details.
 
@@ -19,7 +20,7 @@ remains optional. See [PLAN.md](PLAN.md) for implementation details.
 | 7B | Ray placement, observability and recovery | Recorded worker/GPU topology, durable artifacts and tested checkpoint resumption with explicit state-restoration limits. |
 | 7C | Kubernetes training through KubeRay RayJob | Reproducible GPU deployment, retained operational evidence and validated recovery. |
 | 7D | Ray Serve LLM + vLLM through RayService | Serve an exported 7A checkpoint; measure throughput, TTFT, latency and errors, and demonstrate service recovery. |
-| 7E — selected optional work | verl SFT + FSDP2 | Native launcher/configuration and audited resume-worker wiring CPU-tested; cloud training, sharding and recovery pending. |
+| 7E — selected optional work | verl SFT + FSDP2 | Native launcher/configuration and rank/step/queued-loader audit CPU-tested; cloud sharding, training and next-batch recovery pending. |
 
 The shared platform is **Kubernetes → KubeRay → Ray**. Training runs as batch
 RayJobs; serving runs as a long-lived RayService. verl manages the RL workload;

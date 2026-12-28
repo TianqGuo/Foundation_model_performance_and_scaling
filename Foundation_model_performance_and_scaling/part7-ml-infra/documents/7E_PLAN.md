@@ -137,9 +137,31 @@ real local two-process torchrun with an inert native trainer and hook (static
 loopback rendezvous; standalone rendezvous timed out in the CPU container).
 The production standalone command remains unchanged and is covered by argv
 checks; this does not verify CUDA/NCCL, DTensor/Adam sharding, real native
-restoration or trainer step/data-loader position. Next: trainer step,
-loader position and next-batch audit, then GPU verification. No new cloud or GPU
-evidence.
+restoration or trainer step/data-loader position at that increment.
+
+The fourth increment adds an opt-in `CheckpointHandler.load_checkpoint` hook.
+In the pinned verl implementation the handler loads the engine, then calls the
+native loader's `load_state_dict` and returns the resumed step. With pinned
+torchdata 0.11.0 this queues the state in `next_iter_state` rather than applying
+it until the native iterator is constructed. Calling `state_dict()` immediately
+would itself create the iterator before `fit()` sets the sampler epoch. Compare
+the manifest-bound per-DP loader payload to the queued state without creating
+an iterator, and verify both returned and handler steps. Two separate
+`resume_audit/trainer/rank_N.json` receipts are required in addition to the two
+FSDP state receipts before sealing. `trainer_step_match` and
+`queued_loader_state_match` remain distinct from `next_batch_match` and
+`training_state_recovery_verified`.
+
+Verified on 2026-12-27: 52 7E tests (4 new), 24 7B and 7 transfer tests passed
+with Python 3.12.16, Torch 2.9.0+cpu, torchdata 0.11.0, pinned verl and CPU Hydra
+config composition. A real tiny StatefulDataLoader reproduces premature
+iterator creation by state_dict; executing just the pinned handler methods
+with inert engine and real rank-partitioned loaders shows audit-on/off next
+batch and RNG equality at mid-epoch and exhaustion. Missing/mismatched data,
+wrong steps and missing receipts reject the run. These checks do not exercise
+the native GPU trainer or prove actual baseline/resumed batch equality.
+Next: passively record and compare the actual consumed training batch against
+the uninterrupted run (no peek), then image/RayJob and GPU validation.
 
 ## Acceptance and remaining work
 
