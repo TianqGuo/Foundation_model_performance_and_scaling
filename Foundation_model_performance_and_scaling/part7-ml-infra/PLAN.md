@@ -88,8 +88,9 @@ additional experiments.
   conventions; adapt only where native SFT interfaces require it. The native launcher, raw-text adapter and
   pinned configuration/source checks plus checkpoint/resume/Hub helpers are implemented
   with CPU tests. Native load-boundary audit and resume-only worker/receipt gating
-  are also CPU-tested. Next: trainer step/data-position/next-batch audit,
-  image/RayJob integration and cloud validation. See [7E plan](documents/7E_PLAN.md) and
+  are CPU-tested, including native returned step and deferred per-rank loader
+  state receipts without premature iterator initialization. Next: passive actual
+  next-batch comparison, image/RayJob integration and cloud validation. See [7E plan](documents/7E_PLAN.md) and
   [runbook](documents/7E_RUNBOOK.md).
 - **Larger-model practice:** reuse configurable workload/model/resource settings;
   select model, hardware and budget and validate compatibility/memory first.

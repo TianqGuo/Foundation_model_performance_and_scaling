@@ -476,8 +476,9 @@ and two warmups. Inference recovered in 225.6 s and owned cleanup passed.
 These small port-forward measurements do not establish model quality or multi-node
 performance. Final serving E2E reused Kubernetes; a combined fresh-install run
 with the final image remains unverified. Selected optional SFT work (7E) now
-has CPU-tested native resume-audit wiring; actual SFT GPU training and full
-recovery remain unverified. Shared-pool admission, larger models and broader
+has CPU-tested native resume audits for rank state, trainer step and queued
+data-loader state; actual SFT GPU training and next-batch/full recovery remain
+unverified. Shared-pool admission, larger models and broader
 scaling/recovery are optional follow-ups.
 
 See the [Part 7 README](Foundation_model_performance_and_scaling/part7-ml-infra/README.md)

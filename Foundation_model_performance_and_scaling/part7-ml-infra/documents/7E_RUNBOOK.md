@@ -64,6 +64,7 @@ Future cloud E2E                              [not implemented]
 | `run_7e.py` | Bundle/source checks, pinned model staging, Hydra composition and native torchrun delegation. |
 | `checkpoint.py` | Flat native checkpoint layout, manifests, byte integrity, resume guards and cloud-only private Hub transfers. |
 | `resume_worker.py`, `native_load_audit.py` | Resume-only child bootstrap, manifest binding, native load hook and two-rank receipt verification. |
+| `trainer_load_audit.py` | Verify native handler step and deferred per-rank loader state without eager iteration; separate receipts. |
 | `runtime_check.py` | Model-free native imports/API and tiny CPU collator check, executed on cloud. |
 | `environment/requirements.in` | Reuses the accepted 7A lock as an initial SFT candidate. |
 | `environment/source_contract.json` | Reviewed upstream file hashes and exact verl commit. |
@@ -74,14 +75,17 @@ Native checkpoints have per-rank model/optimizer/extra and loader files directly
 `global_step_N/`; RL `actor/` assumptions cannot be reused unchanged. The launcher
 seals completed checkpoints after both native processes exit successfully. Its
 `--stop-after-step 2` and `--resume-from PATH` controls support a bounded recovery
-experiment. The explicit resume path now requires both rank receipts: the launcher
+experiment. The explicit resume path now requires both pairs of rank receipts: the launcher
 records the manifest SHA-256 and saved step in `launch.json`, invokes the
 resume bootstrap in each child, preserves `resume_audit/rank_0.json` and
-`resume_audit/rank_1.json`, and verifies matching component fingerprints before
-sealing new checkpoints. Inspect `run_status.json` and `training.log` if
+`resume_audit/rank_1.json` plus `resume_audit/trainer/rank_0.json` and
+`rank_1.json`. It verifies rank component fingerprints, the returned/stored
+trainer step and queued per-DP loader state before sealing new checkpoints.
+Do not call loader.state_dict() before native fit creates the iterator;
+pinned torchdata 0.11.0 would initialize it prematurely. Inspect `run_status.json` and `training.log` if
 torchrun fails or receipts do not match. A zero exit or `rank_state_match=true`
 alone is not proof of complete training-state recovery. Actual native GPU
-restoration, data-loader position and next-batch verification and E2E orchestration
+restoration, actual applied loader position, next-batch verification and E2E orchestration
 remain pending. A controlled boundary stop does not simulate an arbitrary crash.
 
 Verify a sealed native checkpoint without loading tensors:

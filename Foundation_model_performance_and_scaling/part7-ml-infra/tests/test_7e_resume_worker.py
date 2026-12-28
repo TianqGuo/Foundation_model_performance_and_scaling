@@ -68,6 +68,12 @@ def write_receipts(directory, digest, *, variant="matched"):
                 record["outcome"] = "capture-error"
         directory.mkdir(parents=True,exist_ok=True)
         (directory / f"rank_{rank}.json").write_text(json.dumps(record))
+        trainer = dict(schema=1, rank=rank, world_size=2, step=2, manifest_sha256=digest,
+                       dp_rank=rank, returned_step=2, handler_step=2,
+                       loader=dict(expected="c"*64, actual="c"*64), outcome="matched")
+        (directory/"trainer").mkdir(exist_ok=True)
+        if not (rank == 1 and variant == "missing-trainer"):
+            (directory/"trainer"/f"rank_{rank}.json").write_text(json.dumps(trainer))
 
 
 class ResumeWorkerTests(unittest.TestCase):
@@ -166,13 +172,16 @@ class ResumeWorkerTests(unittest.TestCase):
 
     def test_receipt_gate_rejects_partial_stale_duplicate_failed_and_mismatched(self):
         """Zero exit is insufficient: only exactly two current matched ranks count."""
-        for variant in ("matched","missing","stale","duplicate","mismatch","failed"):
+        for variant in ("matched","missing","stale","duplicate","mismatch","failed","missing-trainer"):
             with self.subTest(variant=variant), tempfile.TemporaryDirectory() as d:
                 directory=Path(d)/"resume_audit"
                 write_receipts(directory,"a"*64,variant=variant)
                 if variant == "matched":
                     result=worker.verify_receipts(directory=directory,step=2,manifest_sha256="a"*64)
                     self.assertTrue(result["rank_state_match"])
+                    self.assertTrue(result["queued_loader_state_match"])
+                    self.assertTrue(result["trainer_step_match"])
+                    self.assertFalse(result["next_batch_match"])
                     self.assertFalse(result["training_state_recovery_verified"])
                 else:
                     with self.assertRaises((ValueError,RuntimeError)):
@@ -229,7 +238,7 @@ class ResumeWorkerTests(unittest.TestCase):
         """Exercise the real launcher with inert subprocess/runtime and real manifests."""
         from omegaconf import OmegaConf
         gate = import_module("infrastructure.7e_sft.runtime_check")
-        for variant,code in (("matched",0),("missing",0),("matched",1),("fresh",0)):
+        for variant,code in (("matched",0),("missing",0),("missing-trainer",0),("matched",1),("fresh",0)):
             with self.subTest(variant=variant,code=code), tempfile.TemporaryDirectory() as d:
                 root = Path(d); out = root/"new"
                 cfg,runtime,model,image,_,saved = fixture(root)
@@ -261,7 +270,7 @@ class ResumeWorkerTests(unittest.TestCase):
                         "huggingface_hub":SimpleNamespace(HfApi=lambda:SimpleNamespace(
                             model_info=lambda *args,**kw:SimpleNamespace(sha=cfg.model_revision)))}))
                     stack.enter_context(patch("subprocess.Popen",side_effect=fake_process))
-                    if variant == "missing" or code:
+                    if variant in ("missing","missing-trainer") or code:
                         with self.assertRaises(RuntimeError):
                             runner.launch(root/"bundle",out,source=root/"verl",resume_from=resume)
                     else:
@@ -271,7 +280,7 @@ class ResumeWorkerTests(unittest.TestCase):
                     self.assertEqual(status["rank_state_match"],variant=="matched" and code==0)
                     self.assertFalse(status["training_state_recovery_verified"])
                     self.assertEqual((out/"checkpoints/global_step_4"/checkpoint.MANIFEST).exists(),
-                                     variant!="missing" and code==0)
+                                     variant not in ("missing","missing-trainer") and code==0)
                     self.assertEqual(len(events),1)
 
 

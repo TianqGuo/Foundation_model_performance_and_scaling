@@ -331,8 +331,9 @@ def launch(bundle, output, *, source, model_revision=None, resume_from=None, sto
             code = process.wait()
     status = dict(native_exit_code=code,training_state_recovery_verified=False,
                   checkpoint_integrity_verified=False, resume_requested=resume_audit is not None,
-                  rank_state_match=False,
-                  scope="native rank-state audit only on resume; trainer step, data/next-batch and GPU evidence require review")
+                  rank_state_match=False, trainer_step_match=False, queued_loader_state_match=False,
+                  next_batch_match=False,
+                  scope="native rank-state, trainer step and queued-loader audit on resume; actual next batch and GPU evidence require review")
     (output/"run_status.json").write_text(json.dumps(status,indent=2)+"\n")
     if code:
         raise RuntimeError("Native SFT failed; inspect retained training.log")
@@ -343,7 +344,7 @@ def launch(bundle, output, *, source, model_revision=None, resume_from=None, sto
         except Exception as exc:
             status["resume_audit_error"] = type(exc).__name__
             (output/"run_status.json").write_text(json.dumps(status,indent=2)+"\n")
-            raise RuntimeError("Native resume exited without two matching audit receipts") from exc
+            raise RuntimeError("Native resume exited without both rank and trainer/loader audit receipts") from exc
         status.update(evidence)
         (output/"run_status.json").write_text(json.dumps(status,indent=2)+"\n")
     sealed = []
