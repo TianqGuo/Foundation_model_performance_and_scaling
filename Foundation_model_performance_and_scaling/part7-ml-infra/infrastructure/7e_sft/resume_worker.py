@@ -105,8 +105,8 @@ def verify_receipts(*, directory, step, manifest_sha256):
     """Validate rank-0 and rank-1 matched receipts after successful torchrun.
 
     Missing, duplicate, stale, malformed or failed receipts are not successful
-    rank evidence. Do not claim complete training-state recovery (data position
-    and continued training still require independent verification).
+    rank evidence; also require both native handler step and queued-loader receipts.
+    Do not claim applied iterator state, next-batch equivalence or full recovery.
     """
     directory = Path(directory)
     if directory.is_symlink() or not directory.is_dir():
@@ -122,7 +122,11 @@ def verify_receipts(*, directory, step, manifest_sha256):
         if receipt.get("rank") != rank or receipt.get("outcome") != "matched":
             raise ValueError("Native SFT receipt missing a matching rank outcome")
         receipts.append(receipt)
-    return audit.verify_rank_receipts(receipts, step=step, manifest_sha256=manifest_sha256)
+    result = audit.verify_rank_receipts(receipts, step=step, manifest_sha256=manifest_sha256)
+    trainer = import_module("infrastructure.7e_sft.trainer_load_audit")
+    result.update(trainer.verify_trainer_receipts(directory/"trainer", step=step,
+                                                   manifest_sha256=manifest_sha256))
+    return result
 
 
 def main():

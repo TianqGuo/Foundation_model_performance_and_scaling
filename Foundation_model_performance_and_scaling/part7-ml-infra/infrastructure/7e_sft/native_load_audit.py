@@ -149,13 +149,17 @@ def install_load_hook(manager_class, *, root, step, manifest_sha256, capture, pe
 
 
 def install_cloud_hook(*, root, step, manifest_sha256, directory):
-    """Opt-in adapter for pinned native FSDP2 GPU manager in resume workers.
+    """Opt-in adapters for pinned FSDP2 GPU manager and trainer load in resume workers.
 
     Parent must verify source, trusted checkpoint and provenance first. Use local
     DTensor shards and CUDA rank device, never gather full parameters or update RNG.
     CPU execution is rejected; actual two-rank integration remains unverified.
     """
     import torch
+    from importlib.metadata import version
+    from verl.utils.checkpoint import CheckpointHandler
+    if version("torchdata") != "0.11.0":
+        raise RuntimeError("Trainer audit requires pinned torchdata 0.11.0")
     from torch.distributed.fsdp import StateDictType, ShardedStateDictConfig, ShardedOptimStateDictConfig
     from verl.utils.fsdp_utils import fsdp_version, get_fsdp_state_ctx
     from verl.utils.checkpoint.fsdp_checkpoint_manager import FSDPCheckpointManager
@@ -181,3 +185,12 @@ def install_cloud_hook(*, root, step, manifest_sha256, directory):
     install_load_hook(FSDPCheckpointManager, root=root, step=step, manifest_sha256=manifest_sha256,
                       capture=capture, persist=lambda record: write_rank_event(directory, record),
                       any_rank_failed=any_rank_failed)
+
+    # Native handler restores the loader after the FSDP manager returns. Inspect
+    # only its deferred state, not an iterator initialized before sampler.set_epoch.
+    trainer = import_module("infrastructure.7e_sft.trainer_load_audit")
+    trainer.install_handler_hook(CheckpointHandler, root=root, step=step, manifest_sha256=manifest_sha256,
+        load_payload=lambda p: torch.load(p, weights_only=False, map_location="cpu"),
+        encoder=contract.shared.tensor_encoder,
+        persist=lambda record: write_rank_event(Path(directory)/"trainer", record),
+        any_rank_failed=any_rank_failed)
