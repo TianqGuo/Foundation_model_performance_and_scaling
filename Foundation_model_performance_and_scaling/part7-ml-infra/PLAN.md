@@ -89,8 +89,10 @@ additional experiments.
   pinned configuration/source checks plus checkpoint/resume/Hub helpers are implemented
   with CPU tests. Native load-boundary audit and resume-only worker/receipt gating
   are CPU-tested, including native returned step and deferred per-rank loader
-  state receipts without premature iterator initialization. Next: passive actual
-  next-batch comparison, image/RayJob integration and cloud validation. See [7E plan](documents/7E_PLAN.md) and
+  state receipts without premature iterator initialization. The passive native
+  consumed-batch hook/comparator is CPU-tested: mid-epoch equality and a
+  reproducible epoch-boundary divergence. Next: resolve the boundary issue,
+  wire baseline/resume receipts to the launcher, then image/RayJob and cloud validation. See [7E plan](documents/7E_PLAN.md) and
   [runbook](documents/7E_RUNBOOK.md).
 - **Larger-model practice:** reuse configurable workload/model/resource settings;
   select model, hardware and budget and validate compatibility/memory first.

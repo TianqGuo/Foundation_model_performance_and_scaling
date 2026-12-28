@@ -86,7 +86,20 @@ pinned torchdata 0.11.0 would initialize it prematurely. Inspect `run_status.jso
 torchrun fails or receipts do not match. A zero exit or `rank_state_match=true`
 alone is not proof of complete training-state recovery. Actual native GPU
 restoration, actual applied loader position, next-batch verification and E2E orchestration
-remain pending. A controlled boundary stop does not simulate an arbitrary crash.
+remain pending. The new passive batch comparator is CPU-tested but not yet
+wired into the worker/launcher. In the pinned tiny CPU fixture it detects a
+step-3 token mismatch after a checkpoint saved at the last batch of an epoch,
+before StopIteration. Do not interpret a matching queued-loader receipt as a
+matching actual batch; the launch integration must fail closed on absent or
+different baseline/resume batch receipts. Reproduce the contract with pinned
+Torch 2.9.0+cpu, torchdata 0.11.0, TensorDict 0.10.0 and the pinned verl checkout:
+
+```bash
+VERL_SFT_SOURCE=/path/to/pinned/verl python -m unittest discover -s tests -p 'test_7e_consumed_batch_audit.py' -v
+```
+
+The negative boundary case is intentionally detected, not resolved. A
+controlled boundary stop does not simulate an arbitrary crash.
 
 Verify a sealed native checkpoint without loading tensors:
 
