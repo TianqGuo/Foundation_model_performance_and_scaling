@@ -186,10 +186,10 @@ def install_cloud_hook(*, root, step, manifest_sha256, directory):
                       capture=capture, persist=lambda record: write_rank_event(directory, record),
                       any_rank_failed=any_rank_failed)
 
-    # Native handler restores the loader after the FSDP manager returns. Inspect
-    # only its deferred state, not an iterator initialized before sampler.set_epoch.
-    trainer = import_module("infrastructure.7e_sft.trainer_load_audit")
-    trainer.install_handler_hook(CheckpointHandler, root=root, step=step, manifest_sha256=manifest_sha256,
+    # Validate both saved cursors before native engine load, then apply the
+    # verified deferred cursor or fresh epoch at the native loader call.
+    trainer = import_module("infrastructure.7e_sft.epoch_handler")
+    trainer.install_epoch_hook(CheckpointHandler, root=root, step=step, manifest_sha256=manifest_sha256,
         load_payload=lambda p: torch.load(p, weights_only=False, map_location="cpu"),
         encoder=contract.shared.tensor_encoder,
         persist=lambda record: write_rank_event(Path(directory)/"trainer", record),

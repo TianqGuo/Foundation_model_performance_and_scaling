@@ -269,6 +269,8 @@ def launch(bundle, output, *, source, model_revision=None, resume_from=None, sto
         raise ValueError("Stop step must be within the bounded total-step limit")
     saved = checkpoint.verify(resume_from) if resume_from is not None else None
     if saved is not None:
+        if "epoch_geometry" not in saved:
+            raise ValueError("Native epoch resume requires producer geometry; regenerate legacy checkpoint")
         if saved["identity"]["bundle_sha256"] != bundle_hash or saved["identity"]["workload"]["model_repo"] != config.model_repo:
             raise ValueError("Prepared data/model differs from checkpoint")
         if (stop_after_step or config.total_steps) <= saved["step"]:
@@ -332,14 +334,15 @@ def launch(bundle, output, *, source, model_revision=None, resume_from=None, sto
     status = dict(native_exit_code=code,training_state_recovery_verified=False,
                   checkpoint_integrity_verified=False, resume_requested=resume_audit is not None,
                   rank_state_match=False, trainer_step_match=False, queued_loader_state_match=False,
+                  loader_position_policy_verified=False,
                   next_batch_match=False,
-                  scope="native rank-state, trainer step and queued-loader audit on resume; actual next batch and GPU evidence require review")
+                  scope="native rank-state, trainer step and epoch cursor policy; actual next batch and GPU evidence require review")
     (output/"run_status.json").write_text(json.dumps(status,indent=2)+"\n")
     if code:
         raise RuntimeError("Native SFT failed; inspect retained training.log")
     if resume_audit is not None:
         try:
-            evidence = worker.verify_receipts(directory=resume_audit["directory"],
+            evidence = worker.verify_receipts(directory=resume_audit["directory"],root=resume_audit["root"],
                         step=resume_audit["step"], manifest_sha256=resume_audit["manifest_sha256"])
         except Exception as exc:
             status["resume_audit_error"] = type(exc).__name__

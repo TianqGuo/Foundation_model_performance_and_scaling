@@ -14,6 +14,7 @@ import sys
 
 checkpoint = import_module("infrastructure.7e_sft.checkpoint")
 audit = import_module("infrastructure.7e_sft.recovery_audit")
+epoch_handler = import_module("infrastructure.7e_sft.epoch_handler")
 
 
 def bind_resume(root, provenance, final_step, directory):
@@ -33,7 +34,7 @@ def bind_resume(root, provenance, final_step, directory):
     if hashlib.sha256(raw).hexdigest() != before:
         raise ValueError("Native SFT resume manifest changed during verification")
     step = json.loads(raw)["step"]
-    audit._validate_identity(0, 2, step, before)
+    epoch_handler.bound_geometry(root,step=step,manifest_sha256=before)
     return settings, dict(root=str(root.resolve()), step=step,
                           manifest_sha256=before, directory=str(Path(directory).resolve()))
 
@@ -58,6 +59,7 @@ def validate_worker_config(*, root, step, manifest_sha256, directory, config_dir
     if (saved.get("schema"), saved.get("trainer"), saved.get("step"),
             saved.get("world_size"), saved.get("fsdp_version")) != (1, "verl_sft_engine", step, 2, 2):
         raise ValueError("Native SFT worker manifest identity differs")
+    epoch_handler.bound_geometry(root,step=step,manifest_sha256=manifest_sha256)
     if (trainer["resume_mode"] != "resume_path"
             or Path(trainer["resume_from_path"]) != root
             or type(trainer["total_training_steps"]) is not int
@@ -101,11 +103,11 @@ def run_worker(*, root, step, manifest_sha256, directory, config_directory, envi
         sys.argv = argv
 
 
-def verify_receipts(*, directory, step, manifest_sha256):
+def verify_receipts(*, directory, root, step, manifest_sha256):
     """Validate rank-0 and rank-1 matched receipts after successful torchrun.
 
     Missing, duplicate, stale, malformed or failed receipts are not successful
-    rank evidence; also require both native handler step and queued-loader receipts.
+    rank evidence; also require both native handler step and epoch-policy receipts.
     Do not claim applied iterator state, next-batch equivalence or full recovery.
     """
     directory = Path(directory)
@@ -123,8 +125,7 @@ def verify_receipts(*, directory, step, manifest_sha256):
             raise ValueError("Native SFT receipt missing a matching rank outcome")
         receipts.append(receipt)
     result = audit.verify_rank_receipts(receipts, step=step, manifest_sha256=manifest_sha256)
-    trainer = import_module("infrastructure.7e_sft.trainer_load_audit")
-    result.update(trainer.verify_trainer_receipts(directory/"trainer", step=step,
+    result.update(epoch_handler.verify_epoch_receipts(directory/"trainer", root=root,step=step,
                                                    manifest_sha256=manifest_sha256))
     return result
 

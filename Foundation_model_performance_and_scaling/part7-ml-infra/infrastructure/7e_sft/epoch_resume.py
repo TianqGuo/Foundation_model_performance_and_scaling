@@ -2,8 +2,8 @@
 
 Do not infer a completed epoch from the global step alone. The caller must
 first verify the producer's workload, saved/current epoch lengths, per-rank
-batch size and complete checkpoint manifest. This module does not wire the
-policy into the launcher, restore model state, or attest GPU recovery.
+batch size and complete checkpoint manifest. The separate epoch handler wires the policy into native resume; this module
+does not restore model state or attest GPU recovery.
 """
 from collections.abc import Mapping
 
@@ -65,7 +65,7 @@ def apply_verified_position(loader, state, *, decision, **identity):
 
     For an exhausted state, leave the loader fresh; native fit sets the next
     sampler epoch. Do not call state_dict/iter/next or mutate a queued state.
-    This is an adapter candidate, not yet installed in native cloud workers.
+    Used by the native resume-only epoch handler; GPU behavior remains unverified.
     """
     if (loader._iterator is not None or loader.next_iter_state is not None
             or loader._initial_iter_for_state_dict):
