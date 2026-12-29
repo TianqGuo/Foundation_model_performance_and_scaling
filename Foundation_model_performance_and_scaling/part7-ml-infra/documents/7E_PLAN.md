@@ -1,7 +1,7 @@
 # 7E — verl SFT and FSDP2
 
 Updated: 2026-12-28. Optional SFT selected; native load receipt gate and passive
-consumed-batch contract CPU-tested, launcher/GPU recovery validation pending.
+consumed-batch contract and guarded epoch-resume candidate CPU-tested; launcher/GPU recovery validation pending.
 
 ## Decision and current status
 
@@ -186,9 +186,37 @@ can fast-forward the restored cursor; skipping a newly selected epoch is a
 plausible cause, not yet verified for the cloud configuration. The comparator
 rejects the observed boundary mismatch. This is CPU fixture evidence, not a
 real GPU bug report, and the negative test does not fix native behavior.
-Next: diagnose and resolve this boundary case without changing native semantics,
-then wire baseline/resume receipt creation and parent comparison, image/RayJob
-and approved two-GPU validation.
+The sixth increment adds a narrow candidate in
+`infrastructure/7e_sft/epoch_resume.py`. This is a known upstream SFT issue
+([#7401](https://github.com/verl-project/verl/issues/7401)); PPO's boundary fix
+[#5725](https://github.com/verl-project/verl/pull/5725) is merged, while
+SFT proposals [#7402](https://github.com/verl-project/verl/pull/7402)
+(head `0669286379e6a7b2a3d56d3d8493a03dceaf8c3f`) and
+[#7974](https://github.com/verl-project/verl/pull/7974)
+(head `93f1763a219b5efa819c60e20bbf5bdb41f36d10`) were open on Dec 28.
+The former checks saved epoch length and actual yielded progress; the latter
+uses the current epoch length and checkpoint-step modulo. Do not treat either
+proposal as a merged SFT fix or claim an independent upstream contribution.
+For the deliberately narrower guarded 7E workload, require verified producer
+and current epoch lengths and batch size, both rank states, expected yielded
+batches and sampler samples, and stateless single-process loader format.
+Keep the deferred cursor for mid-epoch recovery; for a proven exhausted epoch,
+leave the fresh loader untouched and let native fit set the next sampler epoch.
+Reject a missing rank, mixed offsets (including model-only recovery), changed
+length or unsupported/stateful format, not a best-effort recovery. A clean
+fixture restores all remaining batches on both ranks; the pinned native
+fit/TensorDict fixture matches every remaining batch through two updates at
+mid-epoch and at the boundary. The original unmodified native boundary mismatch
+remains a negative control. `load_state_dict({})` does not reliably clear a
+previously queued position in the pinned torchdata implementation, so the
+candidate requires a pristine loader and never initializes an iterator.
+The candidate is not yet wired into the native handler or receipts. Next:
+bind saved/current geometry to verified producer provenance and implement the
+rank-consistent decision/receipt gate before native fit; do not silently
+overwrite queued-state evidence. Then wire baseline/resume consumed-batch
+receipts and parent comparison, independently test first post-restore RNG use,
+and complete image/RayJob and approved two-GPU validation. CPU fixtures use
+real loaders and the pinned loop with an inert client, not GPU training.
 
 ## Acceptance and remaining work
 

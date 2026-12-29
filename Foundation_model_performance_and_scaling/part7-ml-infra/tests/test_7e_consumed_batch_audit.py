@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import unittest
 
 audit = import_module("infrastructure.7e_sft.consumed_batch_audit")
+epoch_resume = import_module("infrastructure.7e_sft.epoch_resume")
 WORKLOAD = "a" * 64
 MANIFEST = "b" * 64
 source = os.environ.get("VERL_SFT_SOURCE")
@@ -178,11 +179,18 @@ class NativeFitTests(unittest.TestCase):
                             return {key:td[key] for key in audit.REQUIRED_FIELDS}
                         return StatefulDataLoader(samples,batch_size=2,sampler=sampler,
                                                   num_workers=0,collate_fn=collate), sampler
-                    def run(mode, enabled, saved=None):
+                    def run(mode, enabled, saved=None, candidate=False):
                         torch.manual_seed(42)
                         loader,sampler = fresh()
                         if saved is not None:
-                            loader.load_state_dict(deepcopy(saved))
+                            if candidate:
+                                identity = dict(saved_step=2, saved_epoch_batches=len(loader),
+                                                current_epoch_batches=len(loader), rank_batch_size=2)
+                                decision = epoch_resume.recovery_position(saved, **identity)
+                                epoch_resume.apply_verified_position(loader, deepcopy(saved),
+                                                                     decision=decision, **identity)
+                            else:
+                                loader.load_state_dict(deepcopy(saved))
                         consumed, events, checkpoints = [], [], {}
                         class Client:
                             def train_batch(self,data):
@@ -239,6 +247,12 @@ class NativeFitTests(unittest.TestCase):
                     if exhausted:
                         self.assertFalse(observed[2][2]["_iterator_finished"])
                         self.assertEqual(observed[2][2]["_sampler_iter_yielded"], 2)
+                    # Candidate uses the same native fit, count and real batch
+                    # fingerprints, rather than merely checking loader length.
+                    corrected = run("resume", True, observed[2][2], candidate=True)
+                    self.assertEqual(len(corrected[0]), 2)
+                    self.assertEqual(observed[0][2:], corrected[0])
+                    self.assertEqual(observed[1][0]["fields"], corrected[1][0]["fields"])
                     baseline[exhausted].extend(observed[1])
                     resumed[exhausted].extend(restored[1])
         def compare(exhausted):
