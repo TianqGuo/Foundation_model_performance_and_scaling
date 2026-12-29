@@ -94,9 +94,11 @@ additional experiments.
   reproducible epoch-boundary divergence. Guarded same-workload epoch-resume
   candidate matches the remaining CPU batch stream on both ranks. The launcher
   seals accepted-data geometry after joined rank reports; CPU-tested live loader
-  checks compare exact sampler and token identities. Next: wire those checks
-  and rank-consistent decision into native handler/receipts before fit,
-  then baseline/resume receipts, image/RayJob and cloud validation. See [7E plan](documents/7E_PLAN.md) and
+  checks compare exact sampler and token identities. Native resume workers
+  now validate both sealed cursors before engine load and apply the coordinated
+  policy at the native handler loader call; CPU tests cover actual remaining
+  batches and distinct receipts. Next: first subsequent RNG and actual native
+  baseline/resume batch receipts, image/RayJob and cloud validation. See [7E plan](documents/7E_PLAN.md) and
   [runbook](documents/7E_RUNBOOK.md).
 - **Larger-model practice:** reuse configurable workload/model/resource settings;
   select model, hardware and budget and validate compatibility/memory first.

@@ -210,7 +210,7 @@ mid-epoch and at the boundary. The original unmodified native boundary mismatch
 remains a negative control. `load_state_dict({})` does not reliably clear a
 previously queued position in the pinned torchdata implementation, so the
 candidate requires a pristine loader and never initializes an iterator.
-The candidate is not yet wired into the native handler or receipts. The producer
+The producer
 now seals epoch geometry derived from two matching post-tokenization reports
 (source and native token digests, accepted rows, per-rank batch and epoch length).
 This differs from the raw prepared row count because length exclusions and
@@ -221,12 +221,28 @@ actual pristine loader, exact dataset/sampler classes, rank, seed, drop-last,
 workers, length and token identity without creating an iterator. Legacy
 manifests remain readable but lack the evidence required by the new policy.
 Producer geometry derives from the pinned loader construction, not observed
-GPU iteration; no pre-fit correction is enabled yet. The ordinary smoke config
+GPU iteration. The ordinary smoke config
 requires enough accepted rows for the full bounded step budget, so testing
 resume into a subsequent epoch will require an explicitly reviewed test geometry.
-Next: integrate the rank-consistent decision/receipt gate before native fit; do not silently
-overwrite queued-state evidence. Then wire baseline/resume consumed-batch
-receipts and parent comparison, independently test first post-restore RNG use,
+The native resume worker now installs the epoch handler: validate both file
+bytes and both rank cursors plus the actual pristine loader before engine load;
+reduce preflight errors across ranks, and replace only the native loader-state
+call after engine load. Mid-epoch queue the verified state; at a proven boundary
+do not queue the exhausted cursor. Preserve both original cursor digests in
+each receipt; record queued digest or explicit null, never claim that a fresh
+loader matches an exhausted queue. Parent verifies both manifest-bound
+receipts and policy decision. Legacy manifests remain byte-verifiable but
+require regeneration for native audited resume. A CPU fixture executes the
+pinned handler with inert engine, actual dataset/loader and both ranks; all
+remaining batches match at steps 2,4,6,8; preflight rejects missing/tampered
+peer state before engine loading, and a policy-time failure reaches the
+post-load failure gate. Two torchrun CPU children sharing the same sealed
+checkpoint also exercise cross-process failure agreement via FileStore. Gloo
+initialization was denied by the CPU environment (Operation not permitted);
+FileStore is a test seam for reduction, not validation of Gloo or NCCL. The
+actual cloud handler/GPU path has not run.
+Next: wire baseline/resume consumed-batch receipts and parent comparison,
+independently test first post-restore RNG use,
 and complete image/RayJob and approved two-GPU validation. CPU fixtures use
 real loaders and the pinned loop with an inert client, not GPU training.
 
