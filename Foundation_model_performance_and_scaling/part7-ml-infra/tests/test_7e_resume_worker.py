@@ -238,11 +238,11 @@ class ResumeWorkerTests(unittest.TestCase):
         """Exercise the real launcher with inert subprocess/runtime and real manifests."""
         from omegaconf import OmegaConf
         gate = import_module("infrastructure.7e_sft.runtime_check")
-        for variant,code in (("matched",0),("missing",0),("missing-trainer",0),("matched",1),("fresh",0)):
+        for variant,code in (("matched",0),("missing",0),("missing-trainer",0),("matched",1),("fresh",0),("missing-data-report",0)):
             with self.subTest(variant=variant,code=code), tempfile.TemporaryDirectory() as d:
                 root = Path(d); out = root/"new"
                 cfg,runtime,model,image,_,saved = fixture(root)
-                resume = None if variant == "fresh" else saved
+                resume = None if variant in ("fresh", "missing-data-report") else saved
                 events=[]
                 def fake_process(command,**kwargs):
                     events.append(command)
@@ -251,6 +251,13 @@ class ResumeWorkerTests(unittest.TestCase):
                     if audit_spec:
                         write_receipts(Path(audit_spec["directory"]),audit_spec["manifest_sha256"],variant=variant)
                     payloads(out/"checkpoints",4)
+                    report_dir=out/"dataset_reports"; report_dir.mkdir()
+                    for rank in (0, 1):
+                        if variant == "missing-data-report" and rank == 1:
+                            continue
+                        report=dict(source_sha256="d"*64,native_tokens_sha256="e"*64,
+                                    kept_for_native_training=64,source_indices=list(range(64)))
+                        (report_dir/f"train_rank_{rank}.json").write_text(json.dumps(report))
                     proc=Mock()
                     proc.__enter__=Mock(return_value=proc)
                     proc.__exit__=Mock(return_value=False)
@@ -263,7 +270,7 @@ class ResumeWorkerTests(unittest.TestCase):
                     stack.enter_context(patch.object(runner,"verify_verl_source",return_value={"commit":config.VERL_COMMIT}))
                     stack.enter_context(patch.object(gate,"check_runtime",return_value=runtime))
                     stack.enter_context(patch.object(runner,"stage_model",return_value={"files":model}))
-                    stack.enter_context(patch.object(runner,"compose_config",return_value=OmegaConf.create({"trainer":{}})))
+                    stack.enter_context(patch.object(runner,"compose_config",return_value=OmegaConf.create({"trainer":{}, "data":{"part7":{"file_hashes":{str(root/"bundle/train.jsonl"):"d"*64}}}})))
                     stack.enter_context(patch.dict(os.environ,{"POD_UID":""}))
                     stack.enter_context(patch.dict(sys.modules,{"torch":SimpleNamespace(cuda=SimpleNamespace(
                         is_available=lambda:True,device_count=lambda:2)),
@@ -273,14 +280,20 @@ class ResumeWorkerTests(unittest.TestCase):
                     if variant in ("missing","missing-trainer") or code:
                         with self.assertRaises(RuntimeError):
                             runner.launch(root/"bundle",out,source=root/"verl",resume_from=resume)
+                    elif variant == "missing-data-report":
+                        with self.assertRaisesRegex(ValueError, "exactly two"):
+                            runner.launch(root/"bundle",out,source=root/"verl",resume_from=resume)
                     else:
                         result=runner.launch(root/"bundle",out,source=root/"verl",resume_from=resume)
                         self.assertTrue(result["checkpoint_integrity_verified"])
+                        sealed=checkpoint.verify(out/"checkpoints/global_step_4")
+                        self.assertEqual(sealed["epoch_geometry"]["accepted_rows"],64)
+                        self.assertEqual(sealed["epoch_geometry"]["epoch_batches"],16)
                     status=json.loads((out/"run_status.json").read_text())
                     self.assertEqual(status["rank_state_match"],variant=="matched" and code==0)
                     self.assertFalse(status["training_state_recovery_verified"])
                     self.assertEqual((out/"checkpoints/global_step_4"/checkpoint.MANIFEST).exists(),
-                                     variant not in ("missing","missing-trainer") and code==0)
+                                     variant not in ("missing","missing-trainer","missing-data-report") and code==0)
                     self.assertEqual(len(events),1)
 
 

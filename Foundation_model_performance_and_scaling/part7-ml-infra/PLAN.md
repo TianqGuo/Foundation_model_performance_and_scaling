@@ -92,8 +92,10 @@ additional experiments.
   state receipts without premature iterator initialization. The passive native
   consumed-batch hook/comparator is CPU-tested: mid-epoch equality and a
   reproducible epoch-boundary divergence. Guarded same-workload epoch-resume
-  candidate matches the remaining CPU batch stream on both ranks. Next: wire
-  validated geometry and rank-consistent decision into native handler/receipts,
+  candidate matches the remaining CPU batch stream on both ranks. The launcher
+  seals accepted-data geometry after joined rank reports; CPU-tested live loader
+  checks compare exact sampler and token identities. Next: wire those checks
+  and rank-consistent decision into native handler/receipts before fit,
   then baseline/resume receipts, image/RayJob and cloud validation. See [7E plan](documents/7E_PLAN.md) and
   [runbook](documents/7E_RUNBOOK.md).
 - **Larger-model practice:** reuse configurable workload/model/resource settings;

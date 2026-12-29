@@ -1,6 +1,6 @@
 # 7E — verl SFT and FSDP2
 
-Updated: 2026-12-28. Optional SFT selected; native load receipt gate and passive
+Updated: 2026-12-29. Optional SFT selected; native load receipt gate and passive
 consumed-batch contract and guarded epoch-resume candidate CPU-tested; launcher/GPU recovery validation pending.
 
 ## Decision and current status
@@ -210,9 +210,21 @@ mid-epoch and at the boundary. The original unmodified native boundary mismatch
 remains a negative control. `load_state_dict({})` does not reliably clear a
 previously queued position in the pinned torchdata implementation, so the
 candidate requires a pristine loader and never initializes an iterator.
-The candidate is not yet wired into the native handler or receipts. Next:
-bind saved/current geometry to verified producer provenance and implement the
-rank-consistent decision/receipt gate before native fit; do not silently
+The candidate is not yet wired into the native handler or receipts. The producer
+now seals epoch geometry derived from two matching post-tokenization reports
+(source and native token digests, accepted rows, per-rank batch and epoch length).
+This differs from the raw prepared row count because length exclusions and
+complete-batch trimming can remove samples. The pinned trainer uses default
+DistributedSampler seed 0 (not the workload seed), and torchdata's own stateful
+BatchSampler, not vanilla PyTorch BatchSampler. A CPU-tested validator checks the
+actual pristine loader, exact dataset/sampler classes, rank, seed, drop-last,
+workers, length and token identity without creating an iterator. Legacy
+manifests remain readable but lack the evidence required by the new policy.
+Producer geometry derives from the pinned loader construction, not observed
+GPU iteration; no pre-fit correction is enabled yet. The ordinary smoke config
+requires enough accepted rows for the full bounded step budget, so testing
+resume into a subsequent epoch will require an explicitly reviewed test geometry.
+Next: integrate the rank-consistent decision/receipt gate before native fit; do not silently
 overwrite queued-state evidence. Then wire baseline/resume consumed-batch
 receipts and parent comparison, independently test first post-restore RNG use,
 and complete image/RayJob and approved two-GPU validation. CPU fixtures use

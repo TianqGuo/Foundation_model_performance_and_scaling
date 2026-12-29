@@ -10,7 +10,9 @@ data adapter and CPU-tested resume audits for rank state, trainer step and
 queued loader state. A passive native train-batch receipt contract matches
 mid-epoch resume and detects an epoch-boundary divergence in a pinned CPU
 fixture. A bounded epoch-resume candidate matches the remaining CPU batches
-on both ranks, but is not yet wired into the native worker. Launcher integration, actual cloud training and complete recovery
+on both ranks. New checkpoints bind accepted-data epoch geometry from both
+rank reports; a pristine-loader validator is CPU-tested. The decision is not
+yet wired into native resume workers. Actual cloud training and complete recovery
 remain pending. Broader
 scaling/shared-pool work
 remains optional. See [PLAN.md](PLAN.md) for implementation details.
@@ -23,7 +25,7 @@ remains optional. See [PLAN.md](PLAN.md) for implementation details.
 | 7B | Ray placement, observability and recovery | Recorded worker/GPU topology, durable artifacts and tested checkpoint resumption with explicit state-restoration limits. |
 | 7C | Kubernetes training through KubeRay RayJob | Reproducible GPU deployment, retained operational evidence and validated recovery. |
 | 7D | Ray Serve LLM + vLLM through RayService | Serve an exported 7A checkpoint; measure throughput, TTFT, latency and errors, and demonstrate service recovery. |
-| 7E — selected optional work | verl SFT + FSDP2 | Native launcher and rank/step/queued-loader audits CPU-tested; passive batch comparison detects a CPU epoch-boundary mismatch; guarded candidate matches CPU batch streams; wiring, cloud sharding/training and complete recovery pending. |
+| 7E — selected optional work | verl SFT + FSDP2 | Native launcher and rank/step/queued-loader audits CPU-tested; passive batch comparison detects a CPU epoch-boundary mismatch; guarded candidate matches CPU batch streams and producer geometry is sealed; native resume wiring, cloud sharding/training and complete recovery pending. |
 
 The shared platform is **Kubernetes → KubeRay → Ray**. Training runs as batch
 RayJobs; serving runs as a long-lived RayService. verl manages the RL workload;
