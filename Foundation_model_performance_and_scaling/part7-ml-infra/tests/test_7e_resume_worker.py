@@ -37,7 +37,7 @@ def payloads(root, step):
     return path
 
 
-def fixture(root):
+def fixture(root, *, legacy=False):
     """Use actual seal/identity code with synthetic data/model/package identities."""
     cfg = config.SFTConfig(model_revision="a"*40)
     runtime = dict(packages={"verl":"0.7.1","torch":"2.9.0+cu130"})
@@ -45,11 +45,13 @@ def fixture(root):
     image = "cloud-host; image identity pending packaging"
     provenance = checkpoint.identity(cfg,"c"*64,model,runtime,image=image)
     saved = payloads(root / "producer",2)
-    checkpoint.seal(saved,provenance)
+    geometry=dict(schema=1,source_sha256="d"*64,native_tokens_sha256="e"*64,accepted_rows=64,
+        dp_size=2,rank_batch_size=2,epoch_batches=16,sampler_seed=0,shuffle=True,drop_last=True,num_workers=0)
+    checkpoint.seal(saved,provenance,epoch_geometry=None if legacy else geometry)
     return cfg,runtime,model,image,provenance,saved
 
 
-def write_receipts(directory, digest, *, variant="matched"):
+def write_receipts(directory, digest, *, root, variant="matched"):
     """Persist exact rank filenames with synthetic typed fingerprint evidence."""
     for rank in (0,1):
         if variant == "missing" and rank == 1:
@@ -68,9 +70,11 @@ def write_receipts(directory, digest, *, variant="matched"):
                 record["outcome"] = "capture-error"
         directory.mkdir(parents=True,exist_ok=True)
         (directory / f"rank_{rank}.json").write_text(json.dumps(record))
-        trainer = dict(schema=1, rank=rank, world_size=2, step=2, manifest_sha256=digest,
+        geometry=json.loads((Path(root)/checkpoint.MANIFEST).read_text())["epoch_geometry"]
+        trainer = dict(schema=2, rank=rank, world_size=2, step=2, manifest_sha256=digest,
                        dp_rank=rank, returned_step=2, handler_step=2,
-                       loader=dict(expected="c"*64, actual="c"*64), outcome="matched")
+                       loader=dict(expected="c"*64, actual="c"*64), outcome="matched",
+                       decision="restore-cursor",geometry=geometry,saved_rank_digests=["c"*64,"c"*64])
         (directory/"trainer").mkdir(exist_ok=True)
         if not (rank == 1 and variant == "missing-trainer"):
             (directory/"trainer"/f"rank_{rank}.json").write_text(json.dumps(trainer))
@@ -175,9 +179,11 @@ class ResumeWorkerTests(unittest.TestCase):
         for variant in ("matched","missing","stale","duplicate","mismatch","failed","missing-trainer"):
             with self.subTest(variant=variant), tempfile.TemporaryDirectory() as d:
                 directory=Path(d)/"resume_audit"
-                write_receipts(directory,"a"*64,variant=variant)
+                *_,saved=fixture(Path(d))
+                digest=hashlib.sha256((saved/checkpoint.MANIFEST).read_bytes()).hexdigest()
+                write_receipts(directory,digest,root=saved,variant=variant)
                 if variant == "matched":
-                    result=worker.verify_receipts(directory=directory,step=2,manifest_sha256="a"*64)
+                    result=worker.verify_receipts(directory=directory,root=saved,step=2,manifest_sha256=digest)
                     self.assertTrue(result["rank_state_match"])
                     self.assertTrue(result["queued_loader_state_match"])
                     self.assertTrue(result["trainer_step_match"])
@@ -185,7 +191,7 @@ class ResumeWorkerTests(unittest.TestCase):
                     self.assertFalse(result["training_state_recovery_verified"])
                 else:
                     with self.assertRaises((ValueError,RuntimeError)):
-                        worker.verify_receipts(directory=directory,step=2,manifest_sha256="a"*64)
+                        worker.verify_receipts(directory=directory,root=saved,step=2,manifest_sha256=digest)
 
     @unittest.skipUnless(util.find_spec("torch") and util.find_spec("omegaconf"),
                          "requires CPU Torch and OmegaConf")
@@ -249,7 +255,7 @@ class ResumeWorkerTests(unittest.TestCase):
                     launch=json.loads((out/"launch.json").read_text())
                     audit_spec=launch["resume_audit"]
                     if audit_spec:
-                        write_receipts(Path(audit_spec["directory"]),audit_spec["manifest_sha256"],variant=variant)
+                        write_receipts(Path(audit_spec["directory"]),audit_spec["manifest_sha256"],root=saved,variant=variant)
                     payloads(out/"checkpoints",4)
                     report_dir=out/"dataset_reports"; report_dir.mkdir()
                     for rank in (0, 1):
