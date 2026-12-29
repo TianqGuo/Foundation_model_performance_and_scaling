@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 common = import_module("infrastructure.7b_ray.checkpoint_bundle")
 transfer = import_module("infrastructure.7c_kuberay.checkpoint_transfer")
 settings = import_module("infrastructure.7e_sft.config")
+geometry = import_module("infrastructure.7e_sft.epoch_geometry")
 MANIFEST = "sft_checkpoint_manifest.json"
 
 
@@ -107,7 +108,7 @@ def validate_identity(value):
         raise ValueError("Checkpoint source/adapter/dependency identity differs")
 
 
-def seal(root, provenance):
+def seal(root, provenance, *, epoch_geometry=None):
     """Write a new manifest after a successful joined native producer; return metadata.
 
     Caller must wait for all producer processes to exit successfully. Require its
@@ -125,6 +126,8 @@ def seal(root, provenance):
     value = dict(schema=1, trainer="verl_sft_engine", step=step, world_size=2, fsdp_version=2,
                  identity=provenance, files={name:dict(bytes=path.stat().st_size,sha256=common.digest(path))
                                            for name,path in sorted(files.items())})
+    if epoch_geometry is not None:
+        value["epoch_geometry"] = geometry.validate_geometry(epoch_geometry, provenance["workload"])
     temporary = root/(MANIFEST+".tmp")
     with temporary.open("x") as stream:
         json.dump(value,stream,indent=2)
@@ -145,6 +148,8 @@ def verify(root):
     if (value.get("schema"),value.get("trainer"),value.get("world_size"),value.get("fsdp_version")) != (1,"verl_sft_engine",2,2):
         raise ValueError("Native checkpoint manifest schema/topology mismatch")
     validate_identity(value["identity"])
+    if "epoch_geometry" in value:
+        geometry.validate_geometry(value["epoch_geometry"], value["identity"]["workload"])
     for name in value["files"]:
         path = PurePosixPath(name)
         if path.is_absolute() or ".." in path.parts or str(path) != name:

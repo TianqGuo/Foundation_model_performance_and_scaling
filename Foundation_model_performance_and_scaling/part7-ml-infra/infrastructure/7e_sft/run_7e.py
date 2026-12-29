@@ -347,9 +347,15 @@ def launch(bundle, output, *, source, model_revision=None, resume_from=None, sto
             raise RuntimeError("Native resume exited without both rank and trainer/loader audit receipts") from exc
         status.update(evidence)
         (output/"run_status.json").write_text(json.dumps(status,indent=2)+"\n")
+    geometry = import_module("infrastructure.7e_sft.epoch_geometry")
+    epoch_geometry = geometry.producer_geometry(output/"dataset_reports",
+        workload=provenance["workload"],
+        train_sha256=native.data.part7.file_hashes[str(bundle/"train.jsonl")])
+    if saved is not None and "epoch_geometry" in saved and saved["epoch_geometry"] != epoch_geometry:
+        raise ValueError("Joined resume dataset geometry differs from producer")
     sealed = []
     for path in sorted((output/"checkpoints").glob("global_step_*")):
-        manifest = checkpoint.seal(path,provenance)
+        manifest = checkpoint.seal(path,provenance,epoch_geometry=epoch_geometry)
         sealed.append(dict(path=str(path),step=manifest["step"]))
     if not any(item["step"] == final_step for item in sealed):
         raise RuntimeError("Native run exited without its expected final checkpoint")
