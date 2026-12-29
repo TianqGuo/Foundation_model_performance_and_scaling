@@ -479,7 +479,8 @@ with the final image remains unverified. Selected optional SFT work (7E) now
 has CPU-tested native resume audits for rank state, trainer step and queued
 data-loader state, plus a passive consumed-batch comparison contract. A pinned
 CPU native-loop fixture matches mid-epoch resume but exposes an epoch-boundary
-mismatch. Launcher integration, actual SFT GPU training and full recovery remain
+mismatch; a guarded same-workload candidate matches remaining CPU batch
+streams on both ranks. Native worker integration, actual SFT GPU training and full recovery remain
 unverified. Shared-pool admission, larger models and broader
 scaling/recovery are optional follow-ups.
 
