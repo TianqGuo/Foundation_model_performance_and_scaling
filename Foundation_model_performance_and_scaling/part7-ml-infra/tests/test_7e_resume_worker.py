@@ -244,20 +244,39 @@ class ResumeWorkerTests(unittest.TestCase):
         """Exercise the real launcher with inert subprocess/runtime and real manifests."""
         from omegaconf import OmegaConf
         gate = import_module("infrastructure.7e_sft.runtime_check")
-        for variant,code in (("matched",0),("missing",0),("missing-trainer",0),("matched",1),("fresh",0),("missing-data-report",0)):
+        for variant,code in (("matched",0),("missing",0),("missing-trainer",0),("matched",1),("fresh",0),("missing-data-report",0),("batch-match",0),("batch-mismatch",0),("rng-mismatch",0),("missing-batch",0)):
             with self.subTest(variant=variant,code=code), tempfile.TemporaryDirectory() as d:
                 root = Path(d); out = root/"new"
                 cfg,runtime,model,image,_,saved = fixture(root)
                 resume = None if variant in ("fresh", "missing-data-report") else saved
                 events=[]
+                batch_worker=import_module("infrastructure.7e_sft.batch_worker")
+                from test_7e_batch_worker import records
+                # The test uses the real parent launcher for an uninterrupted phase,
+                # then a separate resumed phase with its original sealed manifest.
+                baseline_dir=root/"baseline"
+                batch_case=variant in ("batch-match","batch-mismatch","rng-mismatch","missing-batch")
+                phase_output=baseline_dir if batch_case else out
                 def fake_process(command,**kwargs):
                     events.append(command)
-                    launch=json.loads((out/"launch.json").read_text())
+                    launch=json.loads((phase_output/"launch.json").read_text())
                     audit_spec=launch["resume_audit"]
                     if audit_spec:
                         write_receipts(Path(audit_spec["directory"]),audit_spec["manifest_sha256"],root=saved,variant=variant)
-                    payloads(out/"checkpoints",4)
-                    report_dir=out/"dataset_reports"; report_dir.mkdir()
+                    if launch.get("batch_audit"):
+                        batch_spec=launch["batch_audit"]
+                        for record in records(batch_spec["mode"]):
+                            record.update(batch_spec)
+                            if batch_spec["mode"]=="resume" and record["rank"]==1:
+                                if variant=="missing-batch":
+                                    continue
+                                if variant=="batch-mismatch":
+                                    record["fields"]["input_ids"]="f"*64
+                                if variant=="rng-mismatch":
+                                    record["pre_batch_rng"]["torch_cpu"]="f"*64
+                            batch_worker.native_audit.write_rank_event(phase_output/"batch_audit",record)
+                    payloads(phase_output/"checkpoints",4)
+                    report_dir=phase_output/"dataset_reports"; report_dir.mkdir()
                     for rank in (0, 1):
                         if variant == "missing-data-report" and rank == 1:
                             continue
@@ -276,31 +295,43 @@ class ResumeWorkerTests(unittest.TestCase):
                     stack.enter_context(patch.object(runner,"verify_verl_source",return_value={"commit":config.VERL_COMMIT}))
                     stack.enter_context(patch.object(gate,"check_runtime",return_value=runtime))
                     stack.enter_context(patch.object(runner,"stage_model",return_value={"files":model}))
-                    stack.enter_context(patch.object(runner,"compose_config",return_value=OmegaConf.create({"trainer":{}, "data":{"part7":{"file_hashes":{str(root/"bundle/train.jsonl"):"d"*64}}}})))
+                    stack.enter_context(patch.object(runner,"compose_config",return_value=OmegaConf.create({"trainer":{"total_epochs":1,"save_freq":2,"test_freq":2}, "data":{"part7":{"file_hashes":{str(root/"bundle/train.jsonl"):"d"*64}}}})))
                     stack.enter_context(patch.dict(os.environ,{"POD_UID":""}))
                     stack.enter_context(patch.dict(sys.modules,{"torch":SimpleNamespace(cuda=SimpleNamespace(
                         is_available=lambda:True,device_count=lambda:2)),
                         "huggingface_hub":SimpleNamespace(HfApi=lambda:SimpleNamespace(
                             model_info=lambda *args,**kw:SimpleNamespace(sha=cfg.model_revision)))}))
                     stack.enter_context(patch("subprocess.Popen",side_effect=fake_process))
-                    if variant in ("missing","missing-trainer") or code:
+                    extra={}
+                    if batch_case:
+                        base=runner.launch(root/"bundle",baseline_dir,source=root/"verl",audit_next_batch=2)
+                        self.assertTrue(base["batch_audit_receipts_verified"])
+                        self.assertFalse(base["next_batch_match"])
+                        self.assertIn("infrastructure.7e_sft.batch_worker",events[0])
+                        phase_output=out
+                        extra={"baseline_output":baseline_dir}
+                    if variant in ("missing","missing-trainer","missing-batch","batch-mismatch","rng-mismatch") or code:
                         with self.assertRaises(RuntimeError):
-                            runner.launch(root/"bundle",out,source=root/"verl",resume_from=resume)
+                            runner.launch(root/"bundle",out,source=root/"verl",resume_from=resume,**extra)
                     elif variant == "missing-data-report":
                         with self.assertRaisesRegex(ValueError, "exactly two"):
-                            runner.launch(root/"bundle",out,source=root/"verl",resume_from=resume)
+                            runner.launch(root/"bundle",out,source=root/"verl",resume_from=resume,**extra)
                     else:
-                        result=runner.launch(root/"bundle",out,source=root/"verl",resume_from=resume)
+                        result=runner.launch(root/"bundle",out,source=root/"verl",resume_from=resume,**extra)
                         self.assertTrue(result["checkpoint_integrity_verified"])
                         sealed=checkpoint.verify(out/"checkpoints/global_step_4")
                         self.assertEqual(sealed["epoch_geometry"]["accepted_rows"],64)
                         self.assertEqual(sealed["epoch_geometry"]["epoch_batches"],16)
                     status=json.loads((out/"run_status.json").read_text())
-                    self.assertEqual(status["rank_state_match"],variant=="matched" and code==0)
+                    self.assertEqual(status["rank_state_match"],variant in ("matched","batch-match","batch-mismatch","rng-mismatch","missing-batch") and code==0)
                     self.assertFalse(status["training_state_recovery_verified"])
                     self.assertEqual((out/"checkpoints/global_step_4"/checkpoint.MANIFEST).exists(),
-                                     variant not in ("missing","missing-trainer","missing-data-report") and code==0)
-                    self.assertEqual(len(events),1)
+                                     variant not in ("missing","missing-trainer","missing-data-report","missing-batch","batch-mismatch","rng-mismatch") and code==0)
+                    self.assertEqual(len(events),2 if batch_case else 1)
+                    if batch_case:
+                        self.assertEqual(status["next_batch_match"],variant in ("batch-match","rng-mismatch"))
+                        self.assertEqual(status["pre_batch_rng_match"],variant=="batch-match")
+                        self.assertIn("infrastructure.7e_sft.batch_worker",events[-1])
 
 
 if __name__ == "__main__":
