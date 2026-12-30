@@ -1,6 +1,6 @@
 # 7E runbook — native verl SFT
 
-Updated: 2026-12-27. Native launcher/configuration, checkpoint integrity and
+Updated: 2026-12-29. Native launcher/configuration, checkpoint integrity and
 audited resume-worker wiring have CPU checks. Cloud imports, real
 training/sharding, complete recovery, image/RayJob and E2E remain pending. No new instance is needed yet. See [7E plan](7E_PLAN.md) for acceptance.
 
@@ -94,12 +94,44 @@ pinned torchdata 0.11.0 would initialize it prematurely. Inspect `run_status.jso
 torchrun fails or receipts do not match. A zero exit or `rank_state_match=true`
 alone is not proof of complete training-state recovery. Actual native GPU
 restoration, actual applied loader position, next-batch verification and E2E orchestration
-remain pending. The new passive batch comparator is CPU-tested but not yet
-wired into the worker/launcher. In the pinned tiny CPU fixture it detects a
-step-3 token mismatch after a checkpoint saved at the last batch of an epoch,
-before StopIteration. Do not interpret a matching queued-loader receipt as a
-matching actual batch; the launch integration must fail closed on absent or
-different baseline/resume batch receipts. Reproduce the contract with pinned
+remain pending on real GPUs. The optional batch worker now uses the native
+trainer in both phases. It records only token/position/mask hashes and Python,
+NumPy, Torch CPU and current CUDA RNG-state digests immediately before the
+actual `train_batch` call, then writes a receipt only after that call returns.
+No peek, random draw, or reseeding is performed by the audit. Do not equate
+a matched restored RNG at checkpoint load with a matched RNG at actual use.
+
+After image/runtime and a bounded GPU budget are approved, use the same pinned
+source, bundle, model revision and runtime for three **fresh** outputs. Default
+four-step workload, checkpoint at step 2; this is a mid-epoch test, not a
+cross-epoch GPU test.
+
+```bash
+# Internal cloud command; no paid provisioning is implied.
+P=infrastructure/7e_sft/part7E.sh
+bash "$P" train --cloud --bundle "$BUNDLE" --verl-source "$VERL" \
+  --model-revision "$MODEL_REVISION" --output "$BASELINE" --audit-next-batch 2
+bash "$P" train --cloud --bundle "$BUNDLE" --verl-source "$VERL" \
+  --model-revision "$MODEL_REVISION" --output "$PRODUCER" --stop-after-step 2
+bash "$P" train --cloud --bundle "$BUNDLE" --verl-source "$VERL" \
+  --output "$RESUMED" --resume-from "$PRODUCER/checkpoints/global_step_2" \
+  --baseline-output "$BASELINE"
+```
+
+The parent compares two exact rank receipts from each phase, same workload
+and final-step/save/test/epoch schedule, same accepted geometry; resume is
+bound to the producer manifest. Baseline must have finished with verified
+checkpoints and both receipts. `batch_audit.json`, `batch_audit/rank_*.json`,
+`launch.json` and `run_status.json` retain the evidence. A missing/malformed
+receipt, changed batch, or pre-call RNG discrepancy prevents sealing the
+resumed run. Inspect `pre_batch_rng_mismatch` by rank/component (a matched
+batch may still have different RNG). A state match is not proof of matching
+subsequent gradients/weights or actual update quality. An RNG mismatch may
+reflect iterator initialization consuming extra random state and requires
+diagnosis rather than reseeding to force a passing result. The default
+unaudited baseline and rank-only resume modes remain available.
+
+Reproduce the contract with pinned
 Torch 2.9.0+cpu, torchdata 0.11.0, TensorDict 0.10.0 and the pinned verl checkout:
 
 ```bash
@@ -108,8 +140,7 @@ VERL_SFT_SOURCE=/path/to/pinned/verl python -m unittest discover -s tests -p 'te
 
 The original negative boundary case remains a regression control. The new
 policy matches remaining batches in the pinned native-handler CPU fixture;
-run `test_7e_epoch_handler.py` with the same pinned source. Full GPU and native
-fit receipt acceptance remain pending. A controlled boundary stop does not
+run `test_7e_epoch_handler.py` with the same pinned source. Full GPU fit receipt acceptance remains pending. A controlled boundary stop does not
 simulate an arbitrary crash.
 
 Verify a sealed native checkpoint without loading tensors:
