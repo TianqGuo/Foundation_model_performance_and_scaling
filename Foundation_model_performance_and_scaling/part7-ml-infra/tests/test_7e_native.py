@@ -182,6 +182,59 @@ class NativeSFTTests(unittest.TestCase):
         versions["ray"] = "2.59.0"
         with self.assertRaises(ValueError):gate.validate_versions(versions)
 
+    def test_runtime_gate_pins_resume_dependencies_and_cuda_wheel(self):
+        """Reject changed loader/sampler and CPU wheel before native imports."""
+        for name, bad in (("torch", "2.9.0+cpu"), ("torch", "2.9.0+cu128"),
+                          ("torchdata", "0.10.0"), ("tensordict", "0.11.0"),
+                          ("numpy", "2.3.5"), ("hydra-core", "1.3.1")):
+            with self.subTest(name=name, bad=bad):
+                with self.assertRaisesRegex(ValueError, name):
+                    gate.validate_versions(dict(gate.CORE_VERSIONS, **{name: bad}))
+        with self.assertRaisesRegex(ValueError, "torchdata"):
+            gate.validate_versions({k:v for k,v in gate.CORE_VERSIONS.items() if k != "torchdata"})
+
+    def test_runtime_gate_uses_verified_checkout_not_shadow_package(self):
+        """Check real module resolution without executing a candidate package."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ("reviewed", "shadow"):
+                package = root/name/"verl"
+                package.mkdir(parents=True)
+                (package/"__init__.py").write_text("raise AssertionError('must not import')\n")
+            script = ("import sys, importlib; "
+                      "gate=importlib.import_module('infrastructure.7e_sft.runtime_check'); "
+                      "gate.validate_source_origin(sys.argv[1]); assert 'verl' not in sys.modules")
+            env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(root/"reviewed"), str(runner.ROOT)]))
+            subprocess.run([sys.executable, "-c", script, str(root/"reviewed")], env=env, check=True)
+            env["PYTHONPATH"] = os.pathsep.join([str(root/"shadow"), str(runner.ROOT)])
+            failure = subprocess.run([sys.executable, "-c", script, str(root/"reviewed")],
+                                     env=env, capture_output=True, text=True)
+            self.assertNotEqual(failure.returncode, 0)
+            self.assertIn("must resolve to verified checkout", failure.stderr)
+            self.assertNotIn("AssertionError", failure.stderr)
+
+    def test_runtime_cli_reports_failure_not_success(self):
+        """The actual shell entrypoint cannot emit success for a missing source."""
+        env = dict(os.environ, PART7_PYTHON=sys.executable)
+        shell = runner.ROOT/"infrastructure/7e_sft/part7E.sh"
+        with tempfile.TemporaryDirectory() as folder:
+            result = subprocess.run(["bash", str(shell), "runtime", "--verl-source", folder],
+                                    env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("runtime gate failed", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_runtime_cli_json_does_not_claim_gpu_acceptance(self):
+        """A model-free successful gate preserves the explicit unverified flags."""
+        from io import StringIO
+        from contextlib import redirect_stdout
+        expected = dict(model_loaded=False, gpu_execution_verified=False,
+                        training_state_recovery_verified=False)
+        with patch.object(gate, "check_runtime", return_value=expected) as check, redirect_stdout(StringIO()) as out:
+            self.assertEqual(gate.main(["--verl-source", "/candidate"]), 0)
+        check.assert_called_once_with(Path("/candidate"))
+        self.assertEqual(json.loads(out.getvalue()), expected)
+
     @unittest.skipUnless(SOURCE,"Set VERL_SFT_SOURCE to the exact pinned source for CPU contract checks")
     def test_actual_source_config_and_checkpoint_contract(self):
         """Compose actual upstream defaults without importing/instantiating verl models."""
