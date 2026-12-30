@@ -244,7 +244,11 @@ class ResumeWorkerTests(unittest.TestCase):
         """Exercise the real launcher with inert subprocess/runtime and real manifests."""
         from omegaconf import OmegaConf
         gate = import_module("infrastructure.7e_sft.runtime_check")
-        for variant,code in (("matched",0),("missing",0),("missing-trainer",0),("matched",1),("fresh",0),("missing-data-report",0),("batch-match",0),("batch-mismatch",0),("rng-mismatch",0),("missing-batch",0)):
+        integrity_cases = ("changed-baseline", "mixed-baseline", "missing-final-manifest",
+                           "changed-launch", "false-exit-code", "missing-checksum",
+                           "changed-geometry", "copied-baseline", "changed-manifest",
+                           "changed-config", "changed-during-baseline")
+        for variant,code in (("matched",0),("missing",0),("missing-trainer",0),("matched",1),("fresh",0),("missing-data-report",0),("batch-match",0),("batch-mismatch",0),("rng-mismatch",0),("missing-batch",0),*((v,0) for v in integrity_cases)):
             with self.subTest(variant=variant,code=code), tempfile.TemporaryDirectory() as d:
                 root = Path(d); out = root/"new"
                 cfg,runtime,model,image,_,saved = fixture(root)
@@ -255,7 +259,7 @@ class ResumeWorkerTests(unittest.TestCase):
                 # The test uses the real parent launcher for an uninterrupted phase,
                 # then a separate resumed phase with its original sealed manifest.
                 baseline_dir=root/"baseline"
-                batch_case=variant in ("batch-match","batch-mismatch","rng-mismatch","missing-batch")
+                batch_case=variant in ("batch-match","batch-mismatch","rng-mismatch","missing-batch",*integrity_cases)
                 phase_output=baseline_dir if batch_case else out
                 def fake_process(command,**kwargs):
                     events.append(command)
@@ -270,7 +274,7 @@ class ResumeWorkerTests(unittest.TestCase):
                             if batch_spec["mode"]=="resume" and record["rank"]==1:
                                 if variant=="missing-batch":
                                     continue
-                                if variant=="batch-mismatch":
+                                if variant in ("batch-mismatch", "changed-baseline"):
                                     record["fields"]["input_ids"]="f"*64
                                 if variant=="rng-mismatch":
                                     record["pre_batch_rng"]["torch_cpu"]="f"*64
@@ -283,6 +287,9 @@ class ResumeWorkerTests(unittest.TestCase):
                         report=dict(source_sha256="d"*64,native_tokens_sha256="e"*64,
                                     kept_for_native_training=64,source_indices=list(range(64)))
                         (report_dir/f"train_rank_{rank}.json").write_text(json.dumps(report))
+                    if variant=="changed-during-baseline" and launch.get("batch_audit"):
+                        path=phase_output/"launch.json";changed=json.loads(path.read_text())
+                        changed["command"]=["other"];path.write_text(json.dumps(changed))
                     proc=Mock()
                     proc.__enter__=Mock(return_value=proc)
                     proc.__exit__=Mock(return_value=False)
@@ -295,7 +302,7 @@ class ResumeWorkerTests(unittest.TestCase):
                     stack.enter_context(patch.object(runner,"verify_verl_source",return_value={"commit":config.VERL_COMMIT}))
                     stack.enter_context(patch.object(gate,"check_runtime",return_value=runtime))
                     stack.enter_context(patch.object(runner,"stage_model",return_value={"files":model}))
-                    stack.enter_context(patch.object(runner,"compose_config",return_value=OmegaConf.create({"trainer":{"total_epochs":1,"save_freq":2,"test_freq":2}, "data":{"part7":{"file_hashes":{str(root/"bundle/train.jsonl"):"d"*64}}}})))
+                    stack.enter_context(patch.object(runner,"compose_config",return_value=OmegaConf.create({"trainer":{"total_epochs":1,"save_freq":2,"test_freq":2,"resume_mode":"disable"}, "data":{"part7":{"file_hashes":{str(root/"bundle/train.jsonl"):"d"*64}}}})))
                     stack.enter_context(patch.dict(os.environ,{"POD_UID":""}))
                     stack.enter_context(patch.dict(sys.modules,{"torch":SimpleNamespace(cuda=SimpleNamespace(
                         is_available=lambda:True,device_count=lambda:2)),
@@ -303,6 +310,14 @@ class ResumeWorkerTests(unittest.TestCase):
                             model_info=lambda *args,**kw:SimpleNamespace(sha=cfg.model_revision)))}))
                     stack.enter_context(patch("subprocess.Popen",side_effect=fake_process))
                     extra={}
+                    if variant=="changed-during-baseline":
+                        with self.assertRaisesRegex(ValueError,"changed during training"):
+                            runner.launch(root/"bundle",baseline_dir,source=root/"verl",audit_next_batch=2)
+                        status=json.loads((baseline_dir/"run_status.json").read_text())
+                        self.assertIs(status["checkpoint_integrity_verified"],False)
+                        self.assertNotIn("baseline_completion_sha256",status)
+                        self.assertEqual(len(events),1)
+                        continue
                     if batch_case:
                         base=runner.launch(root/"bundle",baseline_dir,source=root/"verl",audit_next_batch=2)
                         self.assertTrue(base["batch_audit_receipts_verified"])
@@ -310,6 +325,58 @@ class ResumeWorkerTests(unittest.TestCase):
                         self.assertIn("infrastructure.7e_sft.batch_worker",events[0])
                         phase_output=out
                         extra={"baseline_output":baseline_dir}
+                        self.assertRegex(base["baseline_completion_sha256"],r"^[0-9a-f]{64}$")
+                        if variant in integrity_cases:
+                            # A successful retained baseline is changed AFTER completion.
+                            status_path=baseline_dir/"run_status.json"
+                            before=status_path.read_bytes()
+                            receipt=baseline_dir/"batch_audit/rank_1.json"
+                            if variant=="changed-baseline":
+                                r=json.loads(receipt.read_text());r["fields"]["input_ids"]="f"*64
+                                receipt.write_text(json.dumps(r))
+                            elif variant=="mixed-baseline":
+                                other=root/"other_baseline";phase_output=other
+                                runner.launch(root/"bundle",other,source=root/"verl",audit_next_batch=2)
+                                phase_output=out
+                                other_receipt=other/"batch_audit/rank_1.json"
+                                self.assertNotEqual(json.loads(receipt.read_text())["run_id"],
+                                                    json.loads(other_receipt.read_text())["run_id"])
+                                receipt.write_bytes(other_receipt.read_bytes())
+                            elif variant=="missing-final-manifest":
+                                (baseline_dir/"checkpoints/global_step_4"/checkpoint.MANIFEST).unlink()
+                            elif variant=="changed-manifest":
+                                path=baseline_dir/"checkpoints/global_step_4"/checkpoint.MANIFEST
+                                r=json.loads(path.read_text());r["files"]["data_0.pt"]["sha256"]="f"*64
+                                path.write_text(json.dumps(r))
+                            elif variant=="changed-config":
+                                path=baseline_dir/"resolved_config.yaml"
+                                path.write_text(path.read_text()+"# changed after completion\n")
+                            elif variant=="changed-launch":
+                                path=baseline_dir/"launch.json";r=json.loads(path.read_text())
+                                r["command"]=["other"];path.write_text(json.dumps(r))
+                            elif variant=="false-exit-code":
+                                r=json.loads(before);r["native_exit_code"]=False
+                                status_path.write_text(json.dumps(r))
+                            elif variant=="missing-checksum":
+                                r=json.loads(before);del r["baseline_completion_sha256"]
+                                status_path.write_text(json.dumps(r))
+                            elif variant=="changed-geometry":
+                                for rank in (0,1):
+                                    path=baseline_dir/f"dataset_reports/train_rank_{rank}.json"
+                                    r=json.loads(path.read_text());r["native_tokens_sha256"]="f"*64
+                                    path.write_text(json.dumps(r))
+                            elif variant=="copied-baseline":
+                                import shutil
+                                copy=root/"copied";shutil.copytree(baseline_dir,copy)
+                                extra={"baseline_output":copy}
+                            if variant not in ("false-exit-code","missing-checksum"):
+                                self.assertEqual(before,status_path.read_bytes())
+                            with self.assertRaises(ValueError):
+                                runner.launch(root/"bundle",out,source=root/"verl",resume_from=resume,**extra)
+                            self.assertEqual(len(events),2 if variant=="mixed-baseline" else 1,
+                                             "must not launch resumed subprocess")
+                            self.assertFalse((out/"checkpoints/global_step_4"/checkpoint.MANIFEST).exists())
+                            continue
                     if variant in ("missing","missing-trainer","missing-batch","batch-mismatch","rng-mismatch") or code:
                         with self.assertRaises(RuntimeError):
                             runner.launch(root/"bundle",out,source=root/"verl",resume_from=resume,**extra)
@@ -332,6 +399,8 @@ class ResumeWorkerTests(unittest.TestCase):
                         self.assertEqual(status["next_batch_match"],variant in ("batch-match","rng-mismatch"))
                         self.assertEqual(status["pre_batch_rng_match"],variant=="batch-match")
                         self.assertIn("infrastructure.7e_sft.batch_worker",events[-1])
+                        self.assertNotEqual(json.loads((baseline_dir/"batch_audit.json").read_text())["run_id"],
+                                            json.loads((out/"batch_audit.json").read_text())["run_id"])
 
 
 if __name__ == "__main__":

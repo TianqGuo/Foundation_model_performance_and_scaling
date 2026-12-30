@@ -17,7 +17,8 @@ runner = import_module("infrastructure.7e_sft.run_7e")
 def spec(mode="baseline"):
     """Exact test audit identity for the same workload and cutoff."""
     return dict(mode=mode, saved_step=2, workload_sha256="a"*64,
-                manifest_sha256=None if mode == "baseline" else "b"*64)
+                manifest_sha256=None if mode == "baseline" else "b"*64,
+                run_id=("1" if mode == "baseline" else "2")*32)
 
 
 def records(mode="baseline"):
@@ -43,7 +44,7 @@ class BatchWorkerTests(unittest.TestCase):
             self.assertFalse(result["pre_batch_rng_match"])
             self.assertEqual(result["pre_batch_rng_mismatch"],{"1":["torch_cpu"]})
             self.assertFalse(result["training_state_recovery_verified"])
-            for invalid in ("rank","mode","pre_batch_rng","fields"):
+            for invalid in ("rank","mode","pre_batch_rng","fields","run_id"):
                 p=directory/"rank_1.json"
                 altered=deepcopy(records("resume")[1]); altered[invalid]=None
                 p.write_text(json.dumps(altered))
@@ -53,8 +54,8 @@ class BatchWorkerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 worker.read_receipts(directory,spec("resume"))
 
-    def test_baseline_completion_and_schedule_binding(self):
-        """No reuse of a partial or differently scheduled baseline."""
+    def test_unsealed_baseline_rejected_and_schedule_binding(self):
+        """A legacy Boolean-only completion can never authorize a resumed run."""
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             (root/worker.SPEC).write_text(json.dumps(spec()))
@@ -62,15 +63,10 @@ class BatchWorkerTests(unittest.TestCase):
                 worker.native_audit.write_rank_event(root/"batch_audit",r)
             status=dict(native_exit_code=0,checkpoint_integrity_verified=True,
                         batch_audit_receipts_verified=True,resume_requested=False)
-            path=root/"run_status.json";path.write_text(json.dumps(status))
-            self.assertEqual(worker.baseline_receipts(root,spec("resume")),records())
-            for field in status:
-                bad=dict(status);bad[field]=None;path.write_text(json.dumps(bad))
-                with self.assertRaises(ValueError):
-                    worker.baseline_receipts(root,spec("resume"))
-            path.write_text(json.dumps(status))
+            (root/"run_status.json").write_text(json.dumps(status))
             with self.assertRaises(ValueError):
-                worker.baseline_receipts(root,dict(spec("resume"),saved_step=3))
+                worker.baseline_receipts(root,spec("resume"),provenance={"workload":{}},
+                                         train_sha256="d"*64)
         cfg=dict(total_training_steps=4,total_epochs=1,save_freq=2,test_freq=2)
         digest=worker.workload_digest({"test":1},cfg)
         for key in cfg:
