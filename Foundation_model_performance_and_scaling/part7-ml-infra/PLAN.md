@@ -97,8 +97,10 @@ additional experiments.
   checks compare exact sampler and token identities. Native resume workers
   now validate both sealed cursors before engine load and apply the coordinated
   policy at the native handler loader call; CPU tests cover actual remaining
-  batches and distinct receipts. Next: first subsequent RNG and actual native
-  baseline/resume batch receipts, image/RayJob and cloud validation. See [7E plan](documents/7E_PLAN.md) and
+  batches and distinct receipts. Optional native baseline/resume batch and pre-call RNG receipts are now
+  wired and CPU-tested with baseline completion checksum and per-launch identity;
+  actual GPU equality, subsequent update comparison,
+  image/RayJob and cloud validation remain pending. See [7E plan](documents/7E_PLAN.md) and
   [runbook](documents/7E_RUNBOOK.md).
 - **Larger-model practice:** reuse configurable workload/model/resource settings;
   select model, hardware and budget and validate compatibility/memory first.

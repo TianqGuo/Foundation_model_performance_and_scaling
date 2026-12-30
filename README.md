@@ -482,8 +482,10 @@ CPU native-loop fixture matches mid-epoch resume but exposes an epoch-boundary
 mismatch; a guarded same-workload candidate matches remaining CPU batch
 streams on both ranks. New checkpoints bind post-tokenization epoch geometry;
 CPU checks validate the pristine current loader and native handler cursor
-policy. Actual first-batch receipt integration, SFT GPU training and full recovery remain
-unverified. Shared-pool admission, larger models and broader
+policy. Optional native baseline/resume first-batch and pre-call RNG receipt
+comparison is wired and CPU-tested, including baseline completion integrity;
+actual GPU equality, training and full
+recovery remain unverified. Shared-pool admission, larger models and broader
 scaling/recovery are optional follow-ups.
 
 See the [Part 7 README](Foundation_model_performance_and_scaling/part7-ml-infra/README.md)

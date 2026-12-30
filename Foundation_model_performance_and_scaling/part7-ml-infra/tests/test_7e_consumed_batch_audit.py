@@ -127,6 +127,30 @@ class BatchAuditTests(unittest.TestCase):
                 self.assertTrue(torch.equal(state, torch.get_rng_state()))
                 self.assertNotIn("train_batch", vars(Trainer.training_client))
 
+    def test_rng_capture_precedes_first_native_draw(self):
+        """The receipt captures the state at the real call, not after the update."""
+        import torch
+        incoming=batch([[1,2],[3,4,5]])
+        events=[]
+        observations=[]
+        def capture():
+            return {"cpu":audit.contract.shared.fingerprint(torch.get_rng_state(),
+                       audit.contract.shared.tensor_encoder)}
+        class Client:
+            def train_batch(self,data):
+                observations.append(capture())
+                torch.rand(1)
+        class Trainer:
+            rank, resume_global_step, total_training_steps=0,2,3
+            training_client=Client()
+            def fit(self):
+                self.training_client.train_batch(incoming)
+        audit.install_consumed_batch_hook(Trainer,rank=0,saved_step=2,workload_sha256=WORKLOAD,
+            mode="resume",manifest_sha256=MANIFEST,persist=events.append,capture_rng=capture)
+        Trainer().fit()
+        self.assertEqual(events[0]["pre_batch_rng"],observations[0])
+        self.assertNotEqual(events[0]["pre_batch_rng"],capture())
+
 
 @unittest.skipUnless(source and cpu_deps, "requires pinned verl source and CPU dependencies")
 class NativeFitTests(unittest.TestCase):

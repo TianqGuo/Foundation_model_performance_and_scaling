@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -210,14 +211,16 @@ def compose_config(source, bundle, model, output, config):
     return native
 
 
-def native_command(config_directory, *, python=sys.executable, resume_audit=None):
-    """Return two-rank torchrun argv; resume alone uses the audit bootstrap.
+def native_command(config_directory, *, python=sys.executable, resume_audit=None, batch_audit=None):
+    """Return two-rank torchrun argv; opt-in batch mode wraps either phase.
 
     The bootstrap installs the native load hook in each worker process before
     delegating to the unchanged native Hydra entrypoint.
     """
     command = [python,"-m","torch.distributed.run","--standalone","--nnodes=1",
                "--nproc_per_node=2","-m"]
+    if batch_audit is not None:
+        return command + ["infrastructure.7e_sft.batch_worker","--config-path",str(config_directory)]
     if resume_audit is None:
         return command + ["verl.trainer.sft_trainer","--config-path",str(config_directory),
                           "--config-name","resolved_config"]
@@ -247,7 +250,7 @@ def require_cloud_context():
     return "cloud-host; image identity pending packaging"
 
 
-def launch(bundle, output, *, source, model_revision=None, resume_from=None, stop_after_step=None):
+def launch(bundle, output, *, source, model_revision=None, resume_from=None, stop_after_step=None, audit_next_batch=None, baseline_output=None):
     """Validate/stage model on cloud, persist native config and delegate to torchrun.
 
     Uses pinned source and accepted dependency identities before any model download.
@@ -255,8 +258,8 @@ def launch(bundle, output, *, source, model_revision=None, resume_from=None, sto
     model/optimizer/extra and dataloader state. Optional resume_from requires a
     complete byte-verified matching manifest; stop_after_step supports a bounded
     checkpoint-boundary producer. Seal checkpoints only after joined success.
-    Audited resume workers and parent receipt gating are wired; actual GPU
-    state-restoration and data/next-batch verification remain pending.
+    Optional baseline/resume capture compares actual native batch and pre-call
+    RNG receipts; default launch remains unchanged. Real GPU evidence pending.
     """
     import subprocess
     image = require_cloud_context()
@@ -267,6 +270,11 @@ def launch(bundle, output, *, source, model_revision=None, resume_from=None, sto
     checkpoint = import_module("infrastructure.7e_sft.checkpoint")
     if stop_after_step is not None and (type(stop_after_step) is not int or not 1 <= stop_after_step <= config.total_steps):
         raise ValueError("Stop step must be within the bounded total-step limit")
+    if baseline_output is not None and (resume_from is None or audit_next_batch is not None):
+        raise ValueError("Baseline comparison requires resume and derives its audit step")
+    if audit_next_batch is not None and (resume_from is not None or stop_after_step is not None or
+            type(audit_next_batch) is not int or not 1 <= audit_next_batch < config.total_steps):
+        raise ValueError("Next-batch baseline must be uninterrupted and reach its target")
     saved = checkpoint.verify(resume_from) if resume_from is not None else None
     if saved is not None:
         if "epoch_geometry" not in saved:
@@ -316,11 +324,33 @@ def launch(bundle, output, *, source, model_revision=None, resume_from=None, sto
             native.trainer[key] = value
     from omegaconf import OmegaConf
     OmegaConf.save(native, output/"resolved_config.yaml")
-    command = native_command(output, resume_audit=resume_audit)
+    batch_spec, baseline, baseline_geometry = None, None, None
+    if audit_next_batch is not None or baseline_output is not None:
+        batch_worker = import_module("infrastructure.7e_sft.batch_worker")
+        batch_spec = dict(mode="resume" if resume_audit else "baseline",
+                          saved_step=resume_audit["step"] if resume_audit else audit_next_batch,
+                          manifest_sha256=resume_audit["manifest_sha256"] if resume_audit else None,
+                          workload_sha256=batch_worker.workload_digest(provenance,native.trainer),
+                          run_id=uuid.uuid4().hex)
+        if baseline_output is not None:
+            baseline, baseline_geometry = batch_worker.baseline_receipts(
+                baseline_output,batch_spec, provenance=provenance,
+                train_sha256=native.data.part7.file_hashes[str(bundle/"train.jsonl")])
+            if baseline_geometry != saved["epoch_geometry"]:
+                raise ValueError("Baseline dataset geometry differs from checkpoint")
+        (output/batch_worker.SPEC).write_text(json.dumps(batch_spec,indent=2)+"\n")
+    command = native_command(output, resume_audit=resume_audit, batch_audit=batch_spec)
     (output/"launch.json").write_text(json.dumps(dict(config=asdict(config),bundle_sha256=bundle_hash,
         source_commit=contract["commit"],image=image,runtime=runtime,model=snapshot,command=command,
         checkpoint_identity=provenance,resume_from=str(resume_from) if resume_from is not None else None,
-        resume_audit=resume_audit,training_state_recovery_verified=False),indent=2)+"\n")
+        resume_audit=resume_audit,batch_audit=batch_spec,
+        baseline_output=str(Path(baseline_output).resolve()) if baseline_output is not None else None,
+        baseline_receipts_sha256=hashlib.sha256(json.dumps(baseline,sort_keys=True).encode()).hexdigest() if baseline is not None else None,
+        training_state_recovery_verified=False),indent=2)+"\n")
+    launched_hashes = None
+    if batch_spec is not None and batch_spec["mode"] == "baseline":
+        launched_hashes = dict(launch_sha256=hashlib.sha256((output/"launch.json").read_bytes()).hexdigest(),
+                               config_sha256=hashlib.sha256((output/"resolved_config.yaml").read_bytes()).hexdigest())
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT),str(source),os.environ.get("PYTHONPATH", "")]),
                HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1",PYTHONUNBUFFERED="1")
     print(f"Launching native verl SFT; retained log: {output/'training.log'}",flush=True)
@@ -335,8 +365,8 @@ def launch(bundle, output, *, source, model_revision=None, resume_from=None, sto
                   checkpoint_integrity_verified=False, resume_requested=resume_audit is not None,
                   rank_state_match=False, trainer_step_match=False, queued_loader_state_match=False,
                   loader_position_policy_verified=False,
-                  next_batch_match=False,
-                  scope="native rank-state, trainer step and epoch cursor policy; actual next batch and GPU evidence require review")
+                  next_batch_match=False, pre_batch_rng_match=False, batch_audit_receipts_verified=False,
+                  scope="native rank-state, trainer step, epoch cursor and optional actual batch/RNG evidence; complete recovery requires GPU review")
     (output/"run_status.json").write_text(json.dumps(status,indent=2)+"\n")
     if code:
         raise RuntimeError("Native SFT failed; inspect retained training.log")
@@ -356,6 +386,20 @@ def launch(bundle, output, *, source, model_revision=None, resume_from=None, sto
         train_sha256=native.data.part7.file_hashes[str(bundle/"train.jsonl")])
     if saved is not None and "epoch_geometry" in saved and saved["epoch_geometry"] != epoch_geometry:
         raise ValueError("Joined resume dataset geometry differs from producer")
+    if batch_spec is not None:
+        try:
+            records = batch_worker.read_receipts(output/"batch_audit",batch_spec)
+            status["batch_audit_receipts_verified"] = True
+            if baseline is not None:
+                if baseline_geometry != epoch_geometry:
+                    raise ValueError("Baseline dataset geometry differs")
+                status.update(batch_worker.compare(baseline,records,batch_spec))
+                if not status["pre_batch_rng_match"]:
+                    raise RuntimeError("Native pre-batch RNG differs; inspect per-rank mismatch")
+        except Exception as exc:
+            status["batch_audit_error"] = type(exc).__name__
+            (output/"run_status.json").write_text(json.dumps(status,indent=2)+"\n")
+            raise RuntimeError("Native next-batch/RNG audit did not pass; inspect receipts") from exc
     sealed = []
     for path in sorted((output/"checkpoints").glob("global_step_*")):
         manifest = checkpoint.seal(path,provenance,epoch_geometry=epoch_geometry)
@@ -365,7 +409,18 @@ def launch(bundle, output, *, source, model_revision=None, resume_from=None, sto
     status["checkpoint_integrity_verified"] = True
     status["sealed_checkpoints"] = sealed
     status["resume_requested"] = resume_from is not None
-    (output/"run_status.json").write_text(json.dumps(status,indent=2)+"\n")
+    if batch_spec is not None and batch_spec["mode"] == "baseline":
+        status["baseline_completion_sha256"] = batch_worker.baseline_completion_digest(
+            output, batch_spec, records, epoch_geometry, provenance, status,
+            launched_hashes=launched_hashes)
+    # Publish successful completion only after every evidence gate and seal.
+    temporary = output/"run_status.json.tmp"
+    with temporary.open("x") as stream:
+        json.dump(status, stream, indent=2)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    temporary.replace(output/"run_status.json")
     return status
 
 
@@ -382,8 +437,10 @@ def main():
     parser.add_argument("--model-revision")
     parser.add_argument("--resume-from",type=Path,help="Sealed native global_step_N; cloud only")
     parser.add_argument("--stop-after-step",type=int,help="Bounded checkpoint-boundary producer; cloud only")
+    parser.add_argument("--audit-next-batch",type=int,help="Uninterrupted run: observe step N+1; cloud only")
+    parser.add_argument("--baseline-output",type=Path,help="Resume: compare against completed audited run; cloud only")
     args = parser.parse_args()
-    if (args.resume_from is not None or args.stop_after_step is not None) and not args.cloud:
+    if (args.resume_from is not None or args.stop_after_step is not None or args.audit_next_batch is not None or args.baseline_output is not None) and not args.cloud:
         parser.error("Resume/stop controls require the explicit cloud path")
     if args.check or args.check_config:
         _, config, identity = read_bundle(args.bundle)
@@ -400,7 +457,7 @@ def main():
             parser.error("Cloud invocation requires a fresh --output")
         print(json.dumps(launch(args.bundle,args.output,source=args.verl_source,
                                model_revision=args.model_revision,resume_from=args.resume_from,
-                               stop_after_step=args.stop_after_step),indent=2))
+                               stop_after_step=args.stop_after_step,audit_next_batch=args.audit_next_batch,baseline_output=args.baseline_output),indent=2))
 
 
 if __name__ == "__main__":

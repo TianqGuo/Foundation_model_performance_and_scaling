@@ -241,10 +241,23 @@ checkpoint also exercise cross-process failure agreement via FileStore. Gloo
 initialization was denied by the CPU environment (Operation not permitted);
 FileStore is a test seam for reduction, not validation of Gloo or NCCL. The
 actual cloud handler/GPU path has not run.
-Next: wire baseline/resume consumed-batch receipts and parent comparison,
-independently test first post-restore RNG use,
-and complete image/RayJob and approved two-GPU validation. CPU fixtures use
-real loaders and the pinned loop with an inert client, not GPU training.
+The optional batch worker now wires actual pre-train batch and RNG-state
+receipts into baseline/resume launches; each phase requires two exact ranks.
+Comparison binds workload, fixed final-step/save/test/epoch schedule and
+accepted geometry, plus the resume manifest. Baseline completion now seals a
+canonical checksum of the unique-run receipts, provenance, accepted geometry
+and final manifest after checkpoint sealing. The parent rejects changed or
+mixed retained evidence before launching resumed workers; old unaudited
+baseline completion flags are not sufficient. Missing or differing evidence
+fails before sealing; next-batch and pre-call RNG flags remain separate.
+CPU tests exercise the actual launch parent with inert native processes,
+including missing receipt, changed token and RNG mismatch, and observation
+before a simulated native draw. Regression cases edit an already-successful
+baseline, mix run IDs, remove its manifest, change launch/geometry, copy its
+directory, or corrupt completion status; rejected before the resumed worker. No RNG is drawn by the audit itself. Real
+GPU imports, FSDP2 sharding, native batch/RNG equality and subsequent update
+equivalence remain pending, as does image/RayJob and explicit cross-epoch
+smoke geometry. See the runbook for the three fresh-run commands.
 
 ## Acceptance and remaining work
 

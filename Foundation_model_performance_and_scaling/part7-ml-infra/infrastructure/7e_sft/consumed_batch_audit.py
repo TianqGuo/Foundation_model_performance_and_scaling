@@ -1,6 +1,6 @@
 """Passive evidence at the pinned native SFT train_batch call boundary.
 
-This is an opt-in hook and receipt comparison contract, not launcher wiring.
+This is an opt-in hook and receipt comparison contract.
 It does not open/peek/rewind an iterator, replace fit(), or claim GPU recovery.
 Only hashes of actual token, position and loss-mask data are retained.
 """
@@ -66,14 +66,14 @@ def batch_fingerprints(data):
 
 
 def install_consumed_batch_hook(trainer_class, *, rank, saved_step, workload_sha256,
-                                mode, manifest_sha256=None, persist):
+                                mode, manifest_sha256=None, persist, capture_rng=None):
     """Observe one successful native training call at saved_step + 1.
 
     Wrap the actual client's train_batch for the duration of native fit().
     The pinned fit increments global_step before each training call; the
     counter starts at trainer.resume_global_step. Capture hashes before the
-    call can mutate data and persist only after that call returns. No calls to
-    the loader, sampler, RNG, model or optimizer are made by the hook. Restore
+    call can mutate data and persist only after that call returns. No loader, sampler, model or optimizer access. Optional RNG state capture
+    must be read-only (no random draws). Restore
     the original method on every exit. Process supervision is required if a
     local capture/persistence failure interrupts distributed training.
     """
@@ -103,13 +103,17 @@ def install_consumed_batch_hook(trainer_class, *, rank, saved_step, workload_sha
             current_step += 1
             if current_step != target:
                 return original_batch(data=data)
+            rng = capture_rng() if capture_rng is not None else None
             evidence = batch_fingerprints(data)
             output = original_batch(data=data)
-            persist(dict(schema=1, rank=rank, world_size=2,
+            receipt = dict(schema=1, rank=rank, world_size=2,
                          saved_step=saved_step, training_step=target,
                          mode=mode, manifest_sha256=manifest_sha256,
                          workload_sha256=workload_sha256,
-                         fields=evidence, outcome="consumed"))
+                         fields=evidence, outcome="consumed")
+            if rng is not None:
+                receipt["pre_batch_rng"] = rng
+            persist(receipt)
             captured = True
             return output
 
@@ -129,6 +133,33 @@ def install_consumed_batch_hook(trainer_class, *, rank, saved_step, workload_sha
     trainer_class.fit = audited_fit
 
 
+def validate_receipts(receipts, *, mode, manifest, saved_step, workload_sha256):
+    """Validate exact per-rank receipt identities and return field digests."""
+    if len(receipts) != 2:
+        raise ValueError("Require two distinct consumed-batch receipts")
+    ranked = {}
+    for receipt in receipts:
+        rank = receipt.get("rank")
+        _identity(rank, saved_step, workload_sha256, mode, manifest)
+        if (type(receipt.get("schema")) is not int or receipt["schema"] != 1
+                or type(receipt.get("world_size")) is not int or receipt["world_size"] != 2
+                or type(receipt.get("saved_step")) is not int or receipt["saved_step"] != saved_step
+                or type(receipt.get("training_step")) is not int or receipt["training_step"] != saved_step + 1
+                or receipt.get("workload_sha256") != workload_sha256
+                or receipt.get("manifest_sha256") != manifest
+                or receipt.get("mode") != mode or receipt.get("outcome") != "consumed"
+                or rank in ranked):
+            raise ValueError("Invalid or duplicate native batch receipt identity")
+        fields = receipt.get("fields")
+        if (not isinstance(fields, dict) or not REQUIRED_FIELDS <= fields.keys()
+                or not fields.keys() <= REQUIRED_FIELDS | OPTIONAL_FIELDS
+                or any(not isinstance(v, str) or not re.fullmatch(r"[0-9a-f]{64}", v)
+                       for v in fields.values())):
+            raise ValueError("Invalid native batch field fingerprint inventory")
+        ranked[rank] = fields
+    return ranked
+
+
 def compare_consumed_batches(baseline, resumed, *, saved_step, workload_sha256,
                              manifest_sha256):
     """Validate two ranks per run and compare actual batch field fingerprints.
@@ -138,33 +169,8 @@ def compare_consumed_batches(baseline, resumed, *, saved_step, workload_sha256,
     Missing, stale, swapped topology, or differing fields fail closed. A match
     establishes next-batch equivalence only, not model updates/full recovery.
     """
-    def validate(receipts, mode, manifest):
-        if len(receipts) != 2:
-            raise ValueError("Require two distinct consumed-batch receipts")
-        ranked = {}
-        for receipt in receipts:
-            rank = receipt.get("rank")
-            _identity(rank, saved_step, workload_sha256, mode, manifest)
-            if (type(receipt.get("schema")) is not int or receipt["schema"] != 1
-                    or type(receipt.get("world_size")) is not int or receipt["world_size"] != 2
-                    or type(receipt.get("saved_step")) is not int or receipt["saved_step"] != saved_step
-                    or type(receipt.get("training_step")) is not int or receipt["training_step"] != saved_step + 1
-                    or receipt.get("workload_sha256") != workload_sha256
-                    or receipt.get("manifest_sha256") != manifest
-                    or receipt.get("mode") != mode or receipt.get("outcome") != "consumed"
-                    or rank in ranked):
-                raise ValueError("Invalid or duplicate native batch receipt identity")
-            fields = receipt.get("fields")
-            if (not isinstance(fields, dict) or not REQUIRED_FIELDS <= fields.keys()
-                    or not fields.keys() <= REQUIRED_FIELDS | OPTIONAL_FIELDS
-                    or any(not isinstance(v, str) or not re.fullmatch(r"[0-9a-f]{64}", v)
-                           for v in fields.values())):
-                raise ValueError("Invalid native batch field fingerprint inventory")
-            ranked[rank] = fields
-        return ranked
-
-    before = validate(baseline, "baseline", None)
-    after = validate(resumed, "resume", manifest_sha256)
+    before = validate_receipts(baseline, mode="baseline", manifest=None, saved_step=saved_step, workload_sha256=workload_sha256)
+    after = validate_receipts(resumed, mode="resume", manifest=manifest_sha256, saved_step=saved_step, workload_sha256=workload_sha256)
     if before != after:
         raise RuntimeError("Actual native consumed batch differs from baseline")
     return dict(next_batch_match=True, training_step=saved_step + 1, ranks=[0, 1],
