@@ -64,7 +64,7 @@ Future cloud E2E                              [not implemented]
 | `run_7e.py` | Bundle/source checks, pinned model staging, Hydra composition and native torchrun delegation. |
 | `checkpoint.py` | Flat native checkpoint layout, manifests, byte integrity, resume guards and cloud-only private Hub transfers. |
 | `resume_worker.py`, `native_load_audit.py` | Resume-only child bootstrap, manifest binding, native load hook and two-rank receipt verification. |
-| `trainer_load_audit.py` | Verify native handler step and deferred per-rank loader state without eager iteration; separate receipts. |
+| `trainer_load_audit.py`, `epoch_handler.py`, `epoch_geometry.py`, `epoch_resume.py` | Verify rank cursor bytes and accepted-data geometry; choose and apply a guarded native deferred-cursor or fresh-epoch policy with separate receipts. |
 | `runtime_check.py` | Model-free native imports/API and tiny CPU collator check, executed on cloud. |
 | `environment/requirements.in` | Reuses the accepted 7A lock as an initial SFT candidate. |
 | `environment/source_contract.json` | Reviewed upstream file hashes and exact verl commit. |
@@ -80,7 +80,15 @@ records the manifest SHA-256 and saved step in `launch.json`, invokes the
 resume bootstrap in each child, preserves `resume_audit/rank_0.json` and
 `resume_audit/rank_1.json` plus `resume_audit/trainer/rank_0.json` and
 `rank_1.json`. It verifies rank component fingerprints, the returned/stored
-trainer step and queued per-DP loader state before sealing new checkpoints.
+trainer step and epoch-position policy before sealing new checkpoints. The
+manifest must contain producer epoch geometry: legacy manifests remain
+byte-verifiable, but regenerate the checkpoint before an audited native resume.
+Both rank payloads and the live pristine loader are checked before engine load;
+mid-epoch resume queues the original cursor, while a proven boundary leaves the
+loader fresh. The schema-2 trainer receipts preserve both saved cursor digests
+and either the queued digest or explicit null. `loader_position_policy_verified=true`
+means the pre-fit policy receipt passed; at a boundary `queued_loader_state_match=false`
+is intentional, not a failed restore. It does not prove the first consumed batch.
 Do not call loader.state_dict() before native fit creates the iterator;
 pinned torchdata 0.11.0 would initialize it prematurely. Inspect `run_status.json` and `training.log` if
 torchrun fails or receipts do not match. A zero exit or `rank_state_match=true`
@@ -98,8 +106,11 @@ Torch 2.9.0+cpu, torchdata 0.11.0, TensorDict 0.10.0 and the pinned verl checkou
 VERL_SFT_SOURCE=/path/to/pinned/verl python -m unittest discover -s tests -p 'test_7e_consumed_batch_audit.py' -v
 ```
 
-The negative boundary case is intentionally detected, not resolved. A
-controlled boundary stop does not simulate an arbitrary crash.
+The original negative boundary case remains a regression control. The new
+policy matches remaining batches in the pinned native-handler CPU fixture;
+run `test_7e_epoch_handler.py` with the same pinned source. Full GPU and native
+fit receipt acceptance remain pending. A controlled boundary stop does not
+simulate an arbitrary crash.
 
 Verify a sealed native checkpoint without loading tensors:
 

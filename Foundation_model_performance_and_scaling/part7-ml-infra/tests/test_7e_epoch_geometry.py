@@ -23,7 +23,7 @@ class Tokenizer:
 
 class EpochGeometryTests(unittest.TestCase):
     def setup_data(self, root):
-        cfg, _, _, _, provenance, legacy = fixture(root)
+        cfg, _, _, _, provenance, legacy = fixture(root,legacy=True)
         file = root / "train.jsonl"
         rows = [dict(source_index=i, prompt="1",
                      response="too long" if i == 17 else str(i % 3 + 1)) for i in range(19)]
