@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -329,12 +330,11 @@ def launch(bundle, output, *, source, model_revision=None, resume_from=None, sto
         batch_spec = dict(mode="resume" if resume_audit else "baseline",
                           saved_step=resume_audit["step"] if resume_audit else audit_next_batch,
                           manifest_sha256=resume_audit["manifest_sha256"] if resume_audit else None,
-                          workload_sha256=batch_worker.workload_digest(provenance,native.trainer))
+                          workload_sha256=batch_worker.workload_digest(provenance,native.trainer),
+                          run_id=uuid.uuid4().hex)
         if baseline_output is not None:
-            baseline = batch_worker.baseline_receipts(baseline_output,batch_spec)
-            geometry = import_module("infrastructure.7e_sft.epoch_geometry")
-            baseline_geometry = geometry.producer_geometry(Path(baseline_output)/"dataset_reports",
-                workload=provenance["workload"],
+            baseline, baseline_geometry = batch_worker.baseline_receipts(
+                baseline_output,batch_spec, provenance=provenance,
                 train_sha256=native.data.part7.file_hashes[str(bundle/"train.jsonl")])
             if baseline_geometry != saved["epoch_geometry"]:
                 raise ValueError("Baseline dataset geometry differs from checkpoint")
@@ -347,6 +347,10 @@ def launch(bundle, output, *, source, model_revision=None, resume_from=None, sto
         baseline_output=str(Path(baseline_output).resolve()) if baseline_output is not None else None,
         baseline_receipts_sha256=hashlib.sha256(json.dumps(baseline,sort_keys=True).encode()).hexdigest() if baseline is not None else None,
         training_state_recovery_verified=False),indent=2)+"\n")
+    launched_hashes = None
+    if batch_spec is not None and batch_spec["mode"] == "baseline":
+        launched_hashes = dict(launch_sha256=hashlib.sha256((output/"launch.json").read_bytes()).hexdigest(),
+                               config_sha256=hashlib.sha256((output/"resolved_config.yaml").read_bytes()).hexdigest())
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT),str(source),os.environ.get("PYTHONPATH", "")]),
                HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1",PYTHONUNBUFFERED="1")
     print(f"Launching native verl SFT; retained log: {output/'training.log'}",flush=True)
@@ -405,7 +409,18 @@ def launch(bundle, output, *, source, model_revision=None, resume_from=None, sto
     status["checkpoint_integrity_verified"] = True
     status["sealed_checkpoints"] = sealed
     status["resume_requested"] = resume_from is not None
-    (output/"run_status.json").write_text(json.dumps(status,indent=2)+"\n")
+    if batch_spec is not None and batch_spec["mode"] == "baseline":
+        status["baseline_completion_sha256"] = batch_worker.baseline_completion_digest(
+            output, batch_spec, records, epoch_geometry, provenance, status,
+            launched_hashes=launched_hashes)
+    # Publish successful completion only after every evidence gate and seal.
+    temporary = output/"run_status.json.tmp"
+    with temporary.open("x") as stream:
+        json.dump(status, stream, indent=2)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    temporary.replace(output/"run_status.json")
     return status
 
 
