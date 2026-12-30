@@ -483,7 +483,8 @@ mismatch; a guarded same-workload candidate matches remaining CPU batch
 streams on both ranks. New checkpoints bind post-tokenization epoch geometry;
 CPU checks validate the pristine current loader and native handler cursor
 policy. Optional native baseline/resume first-batch and pre-call RNG receipt
-comparison is wired and CPU-tested; actual GPU equality, training and full
+comparison is wired and CPU-tested, including baseline completion integrity;
+actual GPU equality, training and full
 recovery remain unverified. Shared-pool admission, larger models and broader
 scaling/recovery are optional follow-ups.
 

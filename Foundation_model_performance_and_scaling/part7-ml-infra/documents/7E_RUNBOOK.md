@@ -121,10 +121,20 @@ bash "$P" train --cloud --bundle "$BUNDLE" --verl-source "$VERL" \
 The parent compares two exact rank receipts from each phase, same workload
 and final-step/save/test/epoch schedule, same accepted geometry; resume is
 bound to the producer manifest. Baseline must have finished with verified
-checkpoints and both receipts. `batch_audit.json`, `batch_audit/rank_*.json`,
-`launch.json` and `run_status.json` retain the evidence. A missing/malformed
-receipt, changed batch, or pre-call RNG discrepancy prevents sealing the
-resumed run. Inspect `pre_batch_rng_mismatch` by rank/component (a matched
+checkpoints and both receipts. Each launch has a unique run ID shared by its
+rank receipts. Only after final checkpoint sealing, the baseline publishes an
+atomic successful `run_status.json` with a canonical completion checksum over
+the receipts, spec, accepted geometry, exact launch/resolved-config bytes,
+output identity and final checkpoint manifest. Retain `batch_audit.json`,
+`batch_audit/rank_*.json`, `dataset_reports/`, `launch.json`,
+`resolved_config.yaml`, `run_status.json` and the final sealed manifest in the
+original baseline directory until comparison. The resumed parent verifies
+that checksum before launching workers; legacy audited baselines without it
+must be rerun. It verifies the baseline manifest identity, not baseline tensor
+bytes (resume loads only the separate producer checkpoint). This detects
+accidental corruption or mixed artifacts, not coordinated rewriting of the
+completion record and evidence. A missing/malformed receipt, changed batch,
+or pre-call RNG discrepancy prevents sealing the resumed run. Inspect `pre_batch_rng_mismatch` by rank/component (a matched
 batch may still have different RNG). A state match is not proof of matching
 subsequent gradients/weights or actual update quality. An RNG mismatch may
 reflect iterator initialization consuming extra random state and requires

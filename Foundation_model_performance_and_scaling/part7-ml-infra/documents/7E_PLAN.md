@@ -244,11 +244,17 @@ actual cloud handler/GPU path has not run.
 The optional batch worker now wires actual pre-train batch and RNG-state
 receipts into baseline/resume launches; each phase requires two exact ranks.
 Comparison binds workload, fixed final-step/save/test/epoch schedule and
-accepted geometry, plus the resume manifest. Missing or differing evidence
+accepted geometry, plus the resume manifest. Baseline completion now seals a
+canonical checksum of the unique-run receipts, provenance, accepted geometry
+and final manifest after checkpoint sealing. The parent rejects changed or
+mixed retained evidence before launching resumed workers; old unaudited
+baseline completion flags are not sufficient. Missing or differing evidence
 fails before sealing; next-batch and pre-call RNG flags remain separate.
 CPU tests exercise the actual launch parent with inert native processes,
 including missing receipt, changed token and RNG mismatch, and observation
-before a simulated native draw. No RNG is drawn by the audit itself. Real
+before a simulated native draw. Regression cases edit an already-successful
+baseline, mix run IDs, remove its manifest, change launch/geometry, copy its
+directory, or corrupt completion status; rejected before the resumed worker. No RNG is drawn by the audit itself. Real
 GPU imports, FSDP2 sharding, native batch/RNG equality and subsequent update
 equivalence remain pending, as does image/RayJob and explicit cross-epoch
 smoke geometry. See the runbook for the three fresh-run commands.
