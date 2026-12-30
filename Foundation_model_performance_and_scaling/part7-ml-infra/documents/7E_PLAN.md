@@ -1,6 +1,6 @@
 # 7E — verl SFT and FSDP2
 
-Updated: 2026-12-29. Optional SFT selected; native load receipt gate and passive
+Updated: 2026-12-30. Optional SFT selected; native load receipt gate and passive
 consumed-batch contract and guarded epoch-resume candidate CPU-tested; launcher/GPU recovery validation pending.
 
 ## Decision and current status
@@ -258,6 +258,19 @@ directory, or corrupt completion status; rejected before the resumed worker. No 
 GPU imports, FSDP2 sharding, native batch/RNG equality and subsequent update
 equivalence remain pending, as does image/RayJob and explicit cross-epoch
 smoke geometry. See the runbook for the three fresh-run commands.
+
+### Candidate image/runtime integration
+
+The native runtime gate is now independently callable via `part7E.sh runtime`,
+prior to model download or RayJob launch. Reuse the 7C training image recipe
+and reviewed 7A lock as the candidate; verify the checkout import origin before
+importing native verl, and pin the exact CUDA wheel and critical loader/
+checkpoint/config dependencies. This avoids passing a same-version but wrong
+checkout or incompatible torchdata build. CPU checks exercise the CLI failure,
+package drift and a real shadow-package resolution without importing it. The
+standalone model-free gate in the actual candidate image, image build/publish,
+RayJob integration and actual GPU recovery are still unverified. See the runbook
+for the no-network, no-GPU image check command.
 
 ## Acceptance and remaining work
 

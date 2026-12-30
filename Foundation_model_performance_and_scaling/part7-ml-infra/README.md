@@ -14,7 +14,9 @@ on both ranks. New checkpoints bind accepted-data epoch geometry from both
 rank reports; a pristine-loader validator is CPU-tested. The decision is
 now wired into native resume workers and CPU-tested through the pinned handler.
 Opt-in actual-batch and pre-call RNG receipts are wired for both phases;
-CPU tests exercise strict parent comparison. Actual cloud training and complete recovery
+CPU tests exercise strict parent comparison. The native candidate runtime gate is
+now separately callable and checks exact critical package/checkout identity;
+actual candidate image build and imports are unverified. Actual cloud training and complete recovery
 remain pending. Broader
 scaling/shared-pool work
 remains optional. See [PLAN.md](PLAN.md) for implementation details.

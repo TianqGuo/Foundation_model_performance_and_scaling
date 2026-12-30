@@ -1,6 +1,6 @@
 # 7E runbook — native verl SFT
 
-Updated: 2026-12-29. Native launcher/configuration, checkpoint integrity and
+Updated: 2026-12-30. Native launcher/configuration, checkpoint integrity and
 audited resume-worker wiring have CPU checks. Cloud imports, real
 training/sharding, complete recovery, image/RayJob and E2E remain pending. No new instance is needed yet. See [7E plan](7E_PLAN.md) for acceptance.
 
@@ -32,6 +32,37 @@ bash infrastructure/7e_sft/part7E.sh train --check-config \
 This prints native YAML, distinct from the preparation JSON. It is a configuration
 check, not training. The internal `train --cloud` helper is not an accepted E2E
 procedure; image/platform and recovery integration must be completed first.
+
+## Candidate image runtime gate (no model, no GPU)
+
+Reuse the existing 7C CUDA 13 training image recipe and 7A lock for the first
+native SFT image candidate rather than maintaining a second dependency stack.
+Build only on a separately authorized host, from the reviewed Part 7 tree,
+using the digest-resolving `infrastructure/7c_kuberay/build_image.sh` procedure.
+Do not run a stale previously built tag: record the new build receipt, exact
+source/tree and image configuration ID. Before publishing/submitting a RayJob,
+run the **same local image ID** in the candidate container without exposing GPUs:
+
+```bash
+# After an authorized build, use the actual image ID from image_build.json.
+docker run --rm --network none --entrypoint bash "$IMAGE_ID" \
+  /opt/part7/infrastructure/7e_sft/part7E.sh runtime \
+  > runtime_gate.json
+```
+
+Here `IMAGE_ID` is the local `sha256:` image configuration ID, not a registry
+manifest digest. Later RayJob submission must separately bind the published
+registry digest. Do not use a mutable tag as proof that the runtime gate passed
+on the job image. The gate checks reviewed source bytes, pre-import resolution
+of the checkout (not an installed shadow copy), exact CUDA PyTorch wheel and
+critical retry-sensitive dependencies (`torchdata`, `tensordict`, NumPy,
+Hydra/OmegaConf), native checkpoint/trainer API signatures and a tiny real CPU
+collator. It prints JSON only after success; preserve the nonzero exit and
+stderr if it fails. No models, tokenizer, CUDA tensors or training are started.
+The JSON explicitly leaves GPU execution and recovery unverified. The build
+and real image runtime gate have not yet run; CPU contract tests are not proof
+that the full image imports. No paid compute or image publication is authorized
+by this command. RayJob rendering/submission remains separate work.
 
 ## Workflow and file ownership
 
@@ -65,7 +96,7 @@ Future cloud E2E                              [not implemented]
 | `checkpoint.py` | Flat native checkpoint layout, manifests, byte integrity, resume guards and cloud-only private Hub transfers. |
 | `resume_worker.py`, `native_load_audit.py` | Resume-only child bootstrap, manifest binding, native load hook and two-rank receipt verification. |
 | `trainer_load_audit.py`, `epoch_handler.py`, `epoch_geometry.py`, `epoch_resume.py` | Verify rank cursor bytes and accepted-data geometry; choose and apply a guarded native deferred-cursor or fresh-epoch policy with separate receipts. |
-| `runtime_check.py` | Model-free native imports/API and tiny CPU collator check, executed on cloud. |
+| `runtime_check.py` | Standalone candidate image CLI, exact critical dependency and checkout origin checks, native APIs and tiny CPU collator. |
 | `environment/requirements.in` | Reuses the accepted 7A lock as an initial SFT candidate. |
 | `environment/source_contract.json` | Reviewed upstream file hashes and exact verl commit. |
 
