@@ -273,9 +273,13 @@ standalone model-free gate in the actual candidate image, image build/publish,
 actual GPU recovery, and live RayJob submission are still unverified. The
 CPU-only RayJob renderer now reuses 7C topology and binds the same immutable
 registry reference into the pod specs, environment and native launch argv
-for baseline, producer and resumed phases. It does not attest that the
-registry image matches the local gate-tested image; that requires build/publish
-and running pod evidence. See the runbook for render and image gate commands.
+for baseline, producer and resumed phases. The image-identity helper now binds the existing build receipt to a model-free
+Docker gate by configuration ID and compares the exact registry manifest digest
+and its config descriptor to that tested ID. CPU fixtures exercise stale recipes,
+altered manifests, wrong config IDs, indexes and failed gate commands. Actual
+image build/publish, imported runtime, pod image identity and GPU placement are
+still pending; the helper is evidence consistency, not attestation. See the
+runbook for commands.
 
 ## Acceptance and remaining work
 
