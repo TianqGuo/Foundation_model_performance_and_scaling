@@ -485,7 +485,9 @@ CPU checks validate the pristine current loader and native handler cursor
 policy. Optional native baseline/resume first-batch and pre-call RNG receipt
 comparison is wired and CPU-tested, including baseline completion integrity;
 the model-free candidate image runtime gate is independently callable with strict
-critical package/checkout checks. Actual image imports, GPU equality, training and full
+critical package/checkout checks. Native SFT RayJob rendering reserves both
+GPUs for the torchrun driver and binds the immutable image reference; CPU-tested
+only. Actual image imports, placement, GPU equality, training and full
 recovery remain unverified. Shared-pool admission, larger models and broader
 scaling/recovery are optional follow-ups.
 

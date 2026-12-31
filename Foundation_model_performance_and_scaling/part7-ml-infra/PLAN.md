@@ -100,7 +100,8 @@ additional experiments.
   batches and distinct receipts. Optional native baseline/resume batch and pre-call RNG receipts are now
   wired and CPU-tested with baseline completion checksum and per-launch identity;
   actual GPU equality, subsequent update comparison,
-  image/RayJob and cloud validation remain pending. See [7E plan](documents/7E_PLAN.md) and
+  static two-GPU native RayJob rendering is CPU-tested with immutable image
+  identity binding; actual image build/publish, RayJob placement and cloud validation remain pending. See [7E plan](documents/7E_PLAN.md) and
   [runbook](documents/7E_RUNBOOK.md).
 - **Larger-model practice:** reuse configurable workload/model/resource settings;
   select model, hardware and budget and validate compatibility/memory first.
