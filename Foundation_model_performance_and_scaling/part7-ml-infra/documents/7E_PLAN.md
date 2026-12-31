@@ -1,6 +1,6 @@
 # 7E — verl SFT and FSDP2
 
-Updated: 2026-12-30. Optional SFT selected; native load receipt gate and passive
+Updated: 2026-12-31. Optional SFT selected; native load receipt gate and passive
 consumed-batch contract and guarded epoch-resume candidate CPU-tested; launcher/GPU recovery validation pending.
 
 ## Decision and current status
@@ -17,7 +17,7 @@ resolved Hydra configuration, a raw-text dataset adapter, model staging/integrit
 a model-free native import gate, native checkpoint manifests, guarded resume and
 private pinned Hub transfer helpers. The custom Ray Train worker and its independent
 109-package lock were removed. **Cloud imports, actual SFT sharding/training,
-restoration audits, image/RayJob integration and E2E remain pending.** Do not provision
+restoration audits, actual image/RayJob execution and E2E remain pending.** Do not provision
 a VM yet.
 
 The November 8 Ray Train implementation was unverified prior work. The December 17
@@ -65,8 +65,9 @@ torchrun (standalone, one node, two processes)
   -> native SFTTrainer / FSDP2 engine / native checkpoint handler
 ```
 
-No Ray Train or copied optimizer loop is involved. A future RayJob can run this
-command in its GPU pod. Reusing dependencies does not start RL rollout servers or
+No Ray Train or copied optimizer loop is involved. The static 7E RayJob renderer places this command on the single two-GPU
+worker by reserving both GPUs for the Ray Jobs entrypoint; native torchrun owns
+the processes. Actual placement and GPU execution remain unverified. Reusing dependencies does not start RL rollout servers or
 prove SFT runtime compatibility; the separate native import gate is cloud-pending.
 
 Native checkpoints live directly under `global_step_N/`, unlike RL's `actor/`
@@ -269,8 +270,12 @@ checkpoint/config dependencies. This avoids passing a same-version but wrong
 checkout or incompatible torchdata build. CPU checks exercise the CLI failure,
 package drift and a real shadow-package resolution without importing it. The
 standalone model-free gate in the actual candidate image, image build/publish,
-RayJob integration and actual GPU recovery are still unverified. See the runbook
-for the no-network, no-GPU image check command.
+actual GPU recovery, and live RayJob submission are still unverified. The
+CPU-only RayJob renderer now reuses 7C topology and binds the same immutable
+registry reference into the pod specs, environment and native launch argv
+for baseline, producer and resumed phases. It does not attest that the
+registry image matches the local gate-tested image; that requires build/publish
+and running pod evidence. See the runbook for render and image gate commands.
 
 ## Acceptance and remaining work
 

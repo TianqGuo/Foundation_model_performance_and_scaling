@@ -250,7 +250,7 @@ def require_cloud_context():
     return "cloud-host; image identity pending packaging"
 
 
-def launch(bundle, output, *, source, model_revision=None, resume_from=None, stop_after_step=None, audit_next_batch=None, baseline_output=None):
+def launch(bundle, output, *, source, model_revision=None, resume_from=None, stop_after_step=None, audit_next_batch=None, baseline_output=None, expected_image=None):
     """Validate/stage model on cloud, persist native config and delegate to torchrun.
 
     Uses pinned source and accepted dependency identities before any model download.
@@ -259,10 +259,20 @@ def launch(bundle, output, *, source, model_revision=None, resume_from=None, sto
     complete byte-verified matching manifest; stop_after_step supports a bounded
     checkpoint-boundary producer. Seal checkpoints only after joined success.
     Optional baseline/resume capture compares actual native batch and pre-call
-    RNG receipts; default launch remains unchanged. Real GPU evidence pending.
+    RNG receipts; default launch remains unchanged. Expected image, if supplied,
+    must match the prepared pod reference before inspecting input or loading.
+    Real GPU evidence pending.
     """
     import subprocess
     image = require_cloud_context()
+    # The renderer binds the same immutable reference into both pod images,
+    # PART7_IMAGE and the driver argv. This is consistency, not registry attestation.
+    if expected_image is not None:
+        if (not os.environ.get("POD_UID") or not os.environ.get("NODE_NAME") or
+                not isinstance(expected_image, str) or
+                not re.fullmatch(r"[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}", expected_image) or
+                expected_image != image):
+            raise ValueError("Rendered RayJob image differs from prepared pod identity")
     source, bundle, output = map(lambda path:Path(path).resolve(), (source,bundle,output))
     _, config, bundle_hash = read_bundle(bundle)
     if config.model_revision is not None and model_revision is not None and config.model_revision != model_revision:
@@ -435,13 +445,14 @@ def main():
     parser.add_argument("--verl-source",type=Path,default=ROOT/".venv-7a/src/verl")
     parser.add_argument("--output",type=Path)
     parser.add_argument("--model-revision")
+    parser.add_argument("--expected-image",help="RayJob immutable image reference; cloud pod only")
     parser.add_argument("--resume-from",type=Path,help="Sealed native global_step_N; cloud only")
     parser.add_argument("--stop-after-step",type=int,help="Bounded checkpoint-boundary producer; cloud only")
     parser.add_argument("--audit-next-batch",type=int,help="Uninterrupted run: observe step N+1; cloud only")
     parser.add_argument("--baseline-output",type=Path,help="Resume: compare against completed audited run; cloud only")
     args = parser.parse_args()
-    if (args.resume_from is not None or args.stop_after_step is not None or args.audit_next_batch is not None or args.baseline_output is not None) and not args.cloud:
-        parser.error("Resume/stop controls require the explicit cloud path")
+    if (args.resume_from is not None or args.stop_after_step is not None or args.audit_next_batch is not None or args.baseline_output is not None or args.expected_image is not None) and not args.cloud:
+        parser.error("Resume/stop and image controls require the explicit cloud path")
     if args.check or args.check_config:
         _, config, identity = read_bundle(args.bundle)
         if args.check_config:
@@ -457,7 +468,7 @@ def main():
             parser.error("Cloud invocation requires a fresh --output")
         print(json.dumps(launch(args.bundle,args.output,source=args.verl_source,
                                model_revision=args.model_revision,resume_from=args.resume_from,
-                               stop_after_step=args.stop_after_step,audit_next_batch=args.audit_next_batch,baseline_output=args.baseline_output),indent=2))
+                               stop_after_step=args.stop_after_step,audit_next_batch=args.audit_next_batch,baseline_output=args.baseline_output,expected_image=args.expected_image),indent=2))
 
 
 if __name__ == "__main__":

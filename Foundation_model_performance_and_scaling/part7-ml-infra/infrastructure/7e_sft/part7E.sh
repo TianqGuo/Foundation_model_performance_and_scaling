@@ -8,6 +8,11 @@ case "${1:---help}" in
   check|prepare)
     exec "${PART7_PYTHON:-python3}" "$part7_root/infrastructure/7e_sft/prepare.py" "$@"
     ;;
+  render)
+    shift
+    cd "$part7_root"
+    exec "${PART7_PYTHON:-python3}" -m infrastructure.7e_sft.render "$@"
+    ;;
   runtime)
     shift
     # Same interpreter and checkout as the candidate 7C training image.
@@ -37,6 +42,7 @@ case "${1:---help}" in
   --help)
     echo 'part7E.sh check | prepare [options] | train --check --bundle PATH'
     echo 'train --check-config --bundle PATH --verl-source SOURCE uses CPU Hydra only.'
+    echo 'render --help renders a digest-pinned native SFT RayJob; no submission.'
     echo 'runtime [--verl-source SOURCE] checks the candidate cloud image without loading models.'
     echo 'checkpoint verify --checkpoint PATH; upload/restore require --cloud and private --repo.'
     echo 'Native train --cloud is internal; complete image/recovery/E2E before provisioning.'

@@ -1,8 +1,8 @@
 # 7E runbook — native verl SFT
 
-Updated: 2026-12-30. Native launcher/configuration, checkpoint integrity and
+Updated: 2026-12-31. Native launcher/configuration, checkpoint integrity and
 audited resume-worker wiring have CPU checks. Cloud imports, real
-training/sharding, complete recovery, image/RayJob and E2E remain pending. No new instance is needed yet. See [7E plan](7E_PLAN.md) for acceptance.
+training/sharding, complete recovery, actual image/RayJob execution and E2E remain pending. No new instance is needed yet. See [7E plan](7E_PLAN.md) for acceptance.
 
 ## Available CPU commands
 
@@ -62,7 +62,57 @@ stderr if it fails. No models, tokenizer, CUDA tensors or training are started.
 The JSON explicitly leaves GPU execution and recovery unverified. The build
 and real image runtime gate have not yet run; CPU contract tests are not proof
 that the full image imports. No paid compute or image publication is authorized
-by this command. RayJob rendering/submission remains separate work.
+by this command. RayJob rendering is available below; actual submission remains separate work.
+
+## Render the native SFT RayJobs (CPU only)
+
+The 7E renderer reuses 7C's pinned-image, CPU-head and single two-GPU worker
+pod topology, shared PVC, existing Hub Secret and optional image pull Secret.
+Unlike the 7C RL driver, the native SFT driver itself starts the two local
+torchrun processes. Reserving both GPUs through RayJob's
+`entrypointNumGpus: 2` places the driver on the GPU worker rather than the
+CPU head; Kubernetes requests/limits separately reserve the physical devices.
+RayTrain and additional GPU actors are not used. The native launcher still
+requires exactly two visible CUDA devices and the reviewed runtime before
+downloading a model. See the [Ray Jobs resource documentation](https://docs.ray.io/en/releases-2.49.2/cluster/running-applications/job-submission/sdk.html#specifying-cpu-and-gpu-resources).
+
+Render only after identifying the actual registry manifest digest, prepared
+bundle on the PVC, model commit, and selected node. Substitute verified values
+for the variables below; these are render commands, not deployment requests.
+
+```bash
+P=infrastructure/7e_sft/part7E.sh
+# Local JSON manifests: each job has a distinct /workspace/runs/7e/<name>.
+bash "$P" render --image "$REGISTRY_DIGEST" --node-name "$NODE" \
+  --name sft-baseline --bundle "$PVC_BUNDLE" --model-revision "$MODEL_REVISION" \
+  --phase baseline --step 2 --output baseline.json
+bash "$P" render --image "$REGISTRY_DIGEST" --node-name "$NODE" \
+  --name sft-producer --bundle "$PVC_BUNDLE" --model-revision "$MODEL_REVISION" \
+  --phase interrupt --step 2 --output producer.json
+bash "$P" render --image "$REGISTRY_DIGEST" --node-name "$NODE" \
+  --name sft-resumed --bundle "$PVC_BUNDLE" --phase resume \
+  --checkpoint /workspace/runs/7e/sft-producer/checkpoints/global_step_2 \
+  --baseline /workspace/runs/7e/sft-baseline --output resumed.json
+```
+
+The resume launch reads the already sealed model revision from the producer.
+The renderer rejects mutable tags, invalid paths, conflicting phases, and
+input/output overlap; existing manifest files cannot be overwritten. The
+same immutable image reference is in both pod specs, `PART7_IMAGE`, job
+annotation and driver `--expected-image`; a mismatch stops before bundle
+read or model/runtime work. This is a consistency check, not attestation that
+the registry manifest exists, contains the locally tested image, or was pulled.
+The local image configuration ID and the registry manifest digest are distinct;
+verify their actual relation at publication, retain the gate receipt, and
+inspect the running pod image ID before accepting GPU measurements.
+
+CPU tests inspect the rendered topology, phase-specific argv, invalid
+controls, actual shell CLI and early mismatch rejection. Set `KUBERAY_CRD`
+to the pinned v1.4.2 RayJob CRD for the offline schema test. Live KubeRay API
+acceptance, actual worker placement/device visibility, image build/import,
+PVC data staging, native GPU execution and retained same-node recovery
+are **unverified**. Do not apply these manifests or provision GPU resources
+without the separate bounded experiment authorization.
 
 ## Workflow and file ownership
 
@@ -80,7 +130,7 @@ Native cloud launcher                         [GPU verification pending]
        -> resume: resume_worker -> install audit hook -> verl.trainer.sft_trainer
        -> RawSFTDataset -> native collator/loss/FSDP2/checkpoint handler
 
-Future cloud E2E                              [not implemented]
+Future cloud E2E                              [manifest renderer only]
   -> platform checks / RayJob / native baseline and interruption
   -> connect existing private Hub / pinned download / guarded resume helpers
   -> audit actual optimizer/scheduler/RNG/data restoration and next batch
@@ -96,6 +146,7 @@ Future cloud E2E                              [not implemented]
 | `checkpoint.py` | Flat native checkpoint layout, manifests, byte integrity, resume guards and cloud-only private Hub transfers. |
 | `resume_worker.py`, `native_load_audit.py` | Resume-only child bootstrap, manifest binding, native load hook and two-rank receipt verification. |
 | `trainer_load_audit.py`, `epoch_handler.py`, `epoch_geometry.py`, `epoch_resume.py` | Verify rank cursor bytes and accepted-data geometry; choose and apply a guarded native deferred-cursor or fresh-epoch policy with separate receipts. |
+| `render.py` | CPU-only immutable RayJob manifest; two-GPU entrypoint and native phase controls. |
 | `runtime_check.py` | Standalone candidate image CLI, exact critical dependency and checkout origin checks, native APIs and tiny CPU collator. |
 | `environment/requirements.in` | Reuses the accepted 7A lock as an initial SFT candidate. |
 | `environment/source_contract.json` | Reviewed upstream file hashes and exact verl commit. |
