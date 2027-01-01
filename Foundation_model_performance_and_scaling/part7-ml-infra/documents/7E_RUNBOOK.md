@@ -44,21 +44,49 @@ source/tree and image configuration ID. Before publishing/submitting a RayJob,
 run the **same local image ID** in the candidate container without exposing GPUs:
 
 ```bash
-# After an authorized build, use the actual image ID from image_build.json.
-docker run --rm --network none --entrypoint bash "$IMAGE_ID" \
-  /opt/part7/infrastructure/7e_sft/part7E.sh runtime \
-  > runtime_gate.json
+# After an authorized build, use its original image_build.json receipt.
+python -m infrastructure.7e_sft.image_identity check-local \
+  --build "$BUILD_RECEIPT" > local_gate.json
 ```
 
-Here `IMAGE_ID` is the local `sha256:` image configuration ID, not a registry
-manifest digest. Later RayJob submission must separately bind the published
-registry digest. Do not use a mutable tag as proof that the runtime gate passed
-on the job image. The gate checks reviewed source bytes, pre-import resolution
-of the checkout (not an installed shadow copy), exact CUDA PyTorch wheel and
-critical retry-sensitive dependencies (`torchdata`, `tensordict`, NumPy,
-Hydra/OmegaConf), native checkpoint/trainer API signatures and a tiny real CPU
-collator. It prints JSON only after success; preserve the nonzero exit and
-stderr if it fails. No models, tokenizer, CUDA tensors or training are started.
+The wrapper checks the build recipe/lock and the local linux/amd64 configuration
+ID via Docker inspect, then runs that exact ID with pull disabled, no network,
+runc (no NVIDIA runtime or GPU device requests), no host volumes, and the existing
+model-free runtime gate. It emits an envelope only after the gate succeeds.
+Docker must already be accessible on the authorized host. Retain the original
+build receipt, local_gate.json, stderr and exit code with the reviewed Git tree.
+A correct tag or even a matching package version does not prove the tested
+image is the one being deployed.
+
+After **separately authorized publication**, resolve the single-platform
+linux/amd64 *image manifest* (not an OCI index or Docker manifest list) and
+save its exact raw response body from a registry client as manifest.json.
+For an index, resolve the linux/amd64 child and use that child's digest in the
+RayJob. Do not pretty-print, normalize or append a newline to the raw bytes.
+Compare before rendering:
+
+```bash
+python -m infrastructure.7e_sft.image_identity verify-published \
+  --build "$BUILD_RECEIPT" --local-gate local_gate.json \
+  --image "$REGISTRY_DIGEST" --manifest manifest.json > image_identity.json
+```
+
+The raw manifest SHA-256 must equal the digest in REGISTRY_DIGEST; its config
+descriptor must equal the local configuration ID that passed the runtime gate.
+They are different content addresses. Both comparisons are necessary: hashing
+the manifest alone would also accept a different image under a valid digest.
+The config and **every** layer descriptor must also be objects with the supported
+media type, a full lowercase SHA-256 digest and a nonnegative int64 byte size
+(no floats, booleans or missing values). For this candidate, accepted layer
+encodings are OCI regular tar/gzip/zstd and Docker schema-2 regular gzip;
+foreign/non-distributable layers and arbitrary artifact types are outside this
+gate. A valid raw hash is not proof of valid manifest structure. A receipt from
+a stale build, failed gate or malformed descriptor is not accepted. This offline
+comparison assumes trusted collection of inputs. It does not contact a registry,
+fetch/verify referenced blobs, prove publication, authenticate the host or
+inspect running pods.
+Retain the original manifest and gate files, not just the output JSON.
+
 The JSON explicitly leaves GPU execution and recovery unverified. The build
 and real image runtime gate have not yet run; CPU contract tests are not proof
 that the full image imports. No paid compute or image publication is authorized
@@ -103,8 +131,8 @@ annotation and driver `--expected-image`; a mismatch stops before bundle
 read or model/runtime work. This is a consistency check, not attestation that
 the registry manifest exists, contains the locally tested image, or was pulled.
 The local image configuration ID and the registry manifest digest are distinct;
-verify their actual relation at publication, retain the gate receipt, and
-inspect the running pod image ID before accepting GPU measurements.
+use the offline identity check above, retain its inputs, and inspect
+the running pod image ID before accepting GPU measurements.
 
 CPU tests inspect the rendered topology, phase-specific argv, invalid
 controls, actual shell CLI and early mismatch rejection. Set `KUBERAY_CRD`
@@ -147,6 +175,7 @@ Future cloud E2E                              [manifest renderer only]
 | `resume_worker.py`, `native_load_audit.py` | Resume-only child bootstrap, manifest binding, native load hook and two-rank receipt verification. |
 | `trainer_load_audit.py`, `epoch_handler.py`, `epoch_geometry.py`, `epoch_resume.py` | Verify rank cursor bytes and accepted-data geometry; choose and apply a guarded native deferred-cursor or fresh-epoch policy with separate receipts. |
 | `render.py` | CPU-only immutable RayJob manifest; two-GPU entrypoint and native phase controls. |
+| `image_identity.py` | Local immutable-ID gate and offline raw manifest/config digest comparison (no publication or GPU proof). |
 | `runtime_check.py` | Standalone candidate image CLI, exact critical dependency and checkout origin checks, native APIs and tiny CPU collator. |
 | `environment/requirements.in` | Reuses the accepted 7A lock as an initial SFT candidate. |
 | `environment/source_contract.json` | Reviewed upstream file hashes and exact verl commit. |
