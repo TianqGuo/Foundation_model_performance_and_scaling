@@ -2,7 +2,7 @@
 
 Byte checks do not deserialize tensors or establish successful state restoration.
 """
-from dataclasses import asdict
+from dataclasses import asdict, fields
 from importlib import import_module
 import argparse
 import hashlib
@@ -18,6 +18,9 @@ transfer = import_module("infrastructure.7c_kuberay.checkpoint_transfer")
 settings = import_module("infrastructure.7e_sft.config")
 geometry = import_module("infrastructure.7e_sft.epoch_geometry")
 MANIFEST = "sft_checkpoint_manifest.json"
+SCHEDULE_FIELDS = frozenset(("total_steps", "checkpoint_step", "epoch_batches"))
+FULL_WORKLOAD_FIELDS = frozenset(field.name for field in fields(settings.SFTConfig))
+LEGACY_WORKLOAD_FIELDS = FULL_WORKLOAD_FIELDS - SCHEDULE_FIELDS
 
 
 def inventory(root):
@@ -68,7 +71,7 @@ def identity(config, bundle_sha256, model_files, runtime, *, image):
     if config.epoch_batches is None:
         # Preserve legacy single-epoch identity; the boundary experiment instead
         # binds the full planned schedule (not the temporary producer stop).
-        for name in ("total_steps", "checkpoint_step", "epoch_batches"):
+        for name in SCHEDULE_FIELDS:
             workload.pop(name)
     result = dict(verl_commit=settings.VERL_COMMIT, workload=workload,
                   bundle_sha256=bundle_sha256, model_files=model_files,
@@ -95,10 +98,14 @@ def validate_identity(value):
     if not isinstance(image,str) or not (re.fullmatch(r"[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}",image)
             or image == "cloud-host; image identity pending packaging"):
         raise ValueError("Checkpoint requires image identity or explicit unpackaged host scope")
-    workload = value.get("workload",{})
+    workload = value.get("workload")
+    # Check the key set before constructing the dataclass: its defaults are
+    # appropriate for preparing a new run, not for reconstructing sealed evidence.
+    if not isinstance(workload, dict) or set(workload) not in (FULL_WORKLOAD_FIELDS, LEGACY_WORKLOAD_FIELDS):
+        raise ValueError("Incomplete or unsupported native SFT checkpoint workload fields")
     if not re.fullmatch(r"[0-9a-f]{40}",str(workload.get("model_revision",""))) or workload.get("world_size") != 2:
         raise ValueError("Checkpoint requires a pinned model and two ranks")
-    if "epoch_batches" in workload:
+    if set(workload) == FULL_WORKLOAD_FIELDS:
         if workload["epoch_batches"] is None:
             raise ValueError("Cross-epoch checkpoint requires a declared boundary")
         try:
@@ -118,6 +125,18 @@ def validate_identity(value):
         raise ValueError("Checkpoint source/adapter/dependency identity differs")
 
 
+def validate_saved_step(step, workload):
+    """Check typed, positive step and the sealed cross-epoch update budget.
+
+    Single-epoch legacy identities intentionally omit the final limit; do not
+    infer it from configuration defaults when verifying historical checkpoints.
+    """
+    if type(step) is not int or step < 1:
+        raise ValueError("Invalid native SFT checkpoint step")
+    if "epoch_batches" in workload and step > workload["total_steps"]:
+        raise ValueError("Cross-epoch checkpoint step exceeds declared total steps")
+
+
 def seal(root, provenance, *, epoch_geometry=None):
     """Write a new manifest after a successful joined native producer; return metadata.
 
@@ -128,6 +147,7 @@ def seal(root, provenance, *, epoch_geometry=None):
     root = Path(root)
     validate_identity(provenance)
     step, files = inventory(root)
+    validate_saved_step(step, provenance["workload"])
     if int((root.parent/"latest_checkpointed_iteration.txt").read_text().strip()) < step:
         raise ValueError("Producer checkpoint tracker is behind saved step")
     target = root/MANIFEST
@@ -169,6 +189,7 @@ def verify(root):
         if path.is_absolute() or ".." in path.parts or str(path) != name:
             raise ValueError("Unsafe checkpoint manifest path")
     step, files = inventory(root)
+    validate_saved_step(value.get("step"), value["identity"]["workload"])
     if step != value.get("step") or set(files) != set(value["files"]):
         raise ValueError("Checkpoint step/file inventory differs")
     for name,path in files.items():
