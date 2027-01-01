@@ -19,6 +19,18 @@ MANIFEST_TYPES = {
     "application/vnd.oci.image.manifest.v1+json": "application/vnd.oci.image.config.v1+json",
     "application/vnd.docker.distribution.manifest.v2+json": "application/vnd.docker.container.image.v1+json",
 }
+# Only the regular image-layer encodings used by a candidate Linux image are
+# accepted here, not arbitrary artifact blobs or foreign/non-distributable layers.
+LAYER_TYPES = {
+    "application/vnd.oci.image.manifest.v1+json": {
+        "application/vnd.oci.image.layer.v1.tar",
+        "application/vnd.oci.image.layer.v1.tar+gzip",
+        "application/vnd.oci.image.layer.v1.tar+zstd",
+    },
+    "application/vnd.docker.distribution.manifest.v2+json": {
+        "application/vnd.docker.image.rootfs.diff.tar.gzip",
+    },
+}
 
 
 def digest(raw):
@@ -31,6 +43,28 @@ def config_id(value):
     if not isinstance(value, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", value):
         raise ValueError("Require a full local image configuration ID")
     return value
+
+
+def descriptor_digest(descriptor, media_types, label):
+    """Validate a candidate manifest descriptor and return its SHA-256 digest.
+
+    A descriptor must be an object with an accepted media type, canonical
+    SHA-256 content address and nonnegative int64 byte count. Reject booleans
+    and floats even if Python compares their numeric values to integers.
+    This validates metadata, not the existence or content of the blob.
+    """
+    if not isinstance(descriptor, dict):
+        raise ValueError(f"{label} descriptor must be an object")
+    media_type = descriptor.get("mediaType")
+    if not isinstance(media_type, str) or media_type not in media_types:
+        raise ValueError(f"{label} descriptor has unsupported mediaType")
+    address = descriptor.get("digest")
+    if not isinstance(address, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", address):
+        raise ValueError(f"{label} descriptor requires full lowercase SHA-256 digest")
+    size = descriptor.get("size")
+    if type(size) is not int or not 0 <= size <= 2**63 - 1:
+        raise ValueError(f"{label} descriptor requires nonnegative int64 size")
+    return address
 
 
 def validate_build(build):
@@ -94,7 +128,8 @@ def verify_published(build, local, reference, manifest_bytes):
     A match establishes artifact consistency only, not publication or pod proof.
     """
     image = validate_build(build)
-    if (local.get("schema") != 1 or local.get("platform") != "linux/amd64"
+    if (type(local.get("schema")) is not int or local["schema"] != 1
+            or local.get("platform") != "linux/amd64"
             or local.get("local_configuration_id") != image):
         raise ValueError("Local runtime receipt does not identify this build")
     validate_gate(local["runtime_gate"])
@@ -104,14 +139,20 @@ def verify_published(build, local, reference, manifest_bytes):
     if actual != expected:
         raise ValueError("Raw registry manifest bytes do not match the reference digest")
     manifest = json.loads(manifest_bytes)
-    kind = MANIFEST_TYPES.get(manifest.get("mediaType"))
-    if manifest.get("schemaVersion") != 2 or kind is None or "manifests" in manifest:
+    if not isinstance(manifest, dict):
+        raise ValueError("Require a single-platform image manifest object")
+    media_type = manifest.get("mediaType")
+    if (type(manifest.get("schemaVersion")) is not int or manifest["schemaVersion"] != 2
+            or not isinstance(media_type, str) or media_type not in MANIFEST_TYPES
+            or "manifests" in manifest):
         raise ValueError("Require a single-platform image manifest, not an index/list")
-    config = manifest["config"]
-    if config.get("mediaType") != kind or config_id(config.get("digest")) != image:
+    config_digest = descriptor_digest(manifest.get("config"), {MANIFEST_TYPES[media_type]}, "Config")
+    if config_digest != image:
         raise ValueError("Published manifest configuration differs from tested local image")
     if not isinstance(manifest.get("layers"), list) or not manifest["layers"]:
         raise ValueError("Expected image layer descriptors")
+    for index, layer in enumerate(manifest["layers"]):
+        descriptor_digest(layer, LAYER_TYPES[media_type], f"Layer {index}")
     return {"schema": 1, "local_configuration_id": image, "registry_reference": reference,
             "manifest_digest": actual, "artifact_consistency_verified": True,
             "pod_identity_verified": False, "gpu_execution_verified": False,
