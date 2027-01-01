@@ -236,7 +236,13 @@ An overlength exclusion fails the dataset adapter rather than shifting the
 checkpoint boundary; inspect the exclusion report and prepare a fresh valid
 bundle before retrying. The declared epoch length is checked against the two
 actual accepted-row reports and bound to the checkpoint identity with the
-planned total-step and checkpoint schedule. The producer's temporary stop
+planned total-step and checkpoint schedule. Standalone checkpoint verification
+requires all recorded workload fields in either the genuine legacy form (no
+schedule fields) or the complete cross-epoch form (all three schedule fields).
+It rejects partial schedules rather than applying dataclass defaults, and
+rejects a cross-epoch saved step beyond the declared total updates during
+both sealing and verification. This is a metadata consistency check, not
+cryptographic attestation. The producer's temporary stop
 limit is not a change to the prepared schedule. The ordinary one-epoch smoke
 keeps its original accepted-row floor. CPU config and loader tests do not
 establish GPU recovery or cost.
