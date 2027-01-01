@@ -56,11 +56,16 @@ def main():
     parser.add_argument("--output", type=Path, default=ROOT/"results/7e/prepared_sft")
     parser.add_argument("--train-count", type=int, default=128)
     parser.add_argument("--eval-count", type=int, default=16)
+    parser.add_argument("--total-steps", type=int, default=4)
+    parser.add_argument("--checkpoint-step", type=int, default=2)
+    parser.add_argument("--epoch-batches", type=int,
+                        help="Opt into an exact one-epoch prefix and two-epoch boundary smoke")
     parser.add_argument("--model-repo", default=settings.SFTConfig.model_repo)
     parser.add_argument("--model-revision")
     args = parser.parse_args()
     config = settings.SFTConfig(model_repo=args.model_repo, model_revision=args.model_revision,
-        train_count=args.train_count, eval_count=args.eval_count)
+        train_count=args.train_count, eval_count=args.eval_count, total_steps=args.total_steps,
+        checkpoint_step=args.checkpoint_step, epoch_batches=args.epoch_batches)
     receipt = config.preview() if args.action == "check" else prepare(
         args.source, args.output, config, expected_sha256=args.expected_sha256)
     print(json.dumps(receipt, indent=2))
