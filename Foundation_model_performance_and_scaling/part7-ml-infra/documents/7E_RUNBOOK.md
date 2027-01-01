@@ -75,9 +75,16 @@ The raw manifest SHA-256 must equal the digest in REGISTRY_DIGEST; its config
 descriptor must equal the local configuration ID that passed the runtime gate.
 They are different content addresses. Both comparisons are necessary: hashing
 the manifest alone would also accept a different image under a valid digest.
-A receipt from a stale build or a failed gate is not accepted. This offline
+The config and **every** layer descriptor must also be objects with the supported
+media type, a full lowercase SHA-256 digest and a nonnegative int64 byte size
+(no floats, booleans or missing values). For this candidate, accepted layer
+encodings are OCI regular tar/gzip/zstd and Docker schema-2 regular gzip;
+foreign/non-distributable layers and arbitrary artifact types are outside this
+gate. A valid raw hash is not proof of valid manifest structure. A receipt from
+a stale build, failed gate or malformed descriptor is not accepted. This offline
 comparison assumes trusted collection of inputs. It does not contact a registry,
-prove that publication occurred, authenticate the host or inspect running pods.
+fetch/verify referenced blobs, prove publication, authenticate the host or
+inspect running pods.
 Retain the original manifest and gate files, not just the output JSON.
 
 The JSON explicitly leaves GPU execution and recovery unverified. The build
