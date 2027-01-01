@@ -217,6 +217,30 @@ source, bundle, model revision and runtime for three **fresh** outputs. Default
 four-step workload, checkpoint at step 2; this is a mid-epoch test, not a
 cross-epoch GPU test.
 
+For an explicit boundary test, prepare a **separate** bundle. The following
+CPU preview uses 8 selected training rows, global batch size 4, exactly 2
+accepted batches per epoch, checkpoint at step 2, and 4 total updates over
+2 native epochs:
+
+```bash
+P=infrastructure/7e_sft/part7E.sh
+bash "$P" prepare --output results/7e/verl_boundary_sft \
+  --train-count 8 --eval-count 16 --epoch-batches 2 --checkpoint-step 2 --total-steps 4
+bash "$P" train --check-config --bundle results/7e/verl_boundary_sft --verl-source "$VERL"
+```
+
+Use that same bundle for the three internal cloud commands below (fresh output
+directories); compare the first consumed batch at step 3, the first batch of
+epoch 2. All 8 rows must survive tokenization and complete-batch trimming.
+An overlength exclusion fails the dataset adapter rather than shifting the
+checkpoint boundary; inspect the exclusion report and prepare a fresh valid
+bundle before retrying. The declared epoch length is checked against the two
+actual accepted-row reports and bound to the checkpoint identity with the
+planned total-step and checkpoint schedule. The producer's temporary stop
+limit is not a change to the prepared schedule. The ordinary one-epoch smoke
+keeps its original accepted-row floor. CPU config and loader tests do not
+establish GPU recovery or cost.
+
 ```bash
 # Internal cloud command; no paid provisioning is implied.
 P=infrastructure/7e_sft/part7E.sh

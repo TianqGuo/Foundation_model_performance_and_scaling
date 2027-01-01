@@ -223,8 +223,13 @@ workers, length and token identity without creating an iterator. Legacy
 manifests remain readable but lack the evidence required by the new policy.
 Producer geometry derives from the pinned loader construction, not observed
 GPU iteration. The ordinary smoke config
-requires enough accepted rows for the full bounded step budget, so testing
-resume into a subsequent epoch will require an explicitly reviewed test geometry.
+requires enough accepted rows for the full bounded step budget. An explicit
+opt-in boundary smoke instead selects exactly one epoch's rows, requires all
+to survive tokenization, saves at that epoch boundary, and permits at most two
+native epochs within the existing 32-update cap. The prepared bundle and
+checkpoint identity bind the planned schedule and actual accepted geometry.
+CPU configuration and pinned fit fixtures exercise the transition; actual
+cross-epoch GPU recovery remains pending.
 The native resume worker now installs the epoch handler: validate both file
 bytes and both rank cursors plus the actual pristine loader before engine load;
 reduce preflight errors across ranks, and replace only the native loader-state
@@ -257,8 +262,8 @@ before a simulated native draw. Regression cases edit an already-successful
 baseline, mix run IDs, remove its manifest, change launch/geometry, copy its
 directory, or corrupt completion status; rejected before the resumed worker. No RNG is drawn by the audit itself. Real
 GPU imports, FSDP2 sharding, native batch/RNG equality and subsequent update
-equivalence remain pending, as does image/RayJob and explicit cross-epoch
-smoke geometry. See the runbook for the three fresh-run commands.
+equivalence remain pending, as do actual image/RayJob execution and
+cross-epoch GPU acceptance. See the runbook for the three fresh-run commands.
 
 ### Candidate image/runtime integration
 
