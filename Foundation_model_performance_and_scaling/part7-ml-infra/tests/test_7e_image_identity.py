@@ -1,4 +1,5 @@
 """CPU evidence-contract tests; Docker/registry and GPU execution are mocked."""
+from copy import deepcopy
 from importlib import import_module
 import hashlib
 import json
@@ -126,7 +127,72 @@ class ImageIdentityTests(unittest.TestCase):
     def test_docker_v2_manifest_supported(self):
         self.manifest.update(mediaType="application/vnd.docker.distribution.manifest.v2+json")
         self.manifest["config"]["mediaType"] = "application/vnd.docker.container.image.v1+json"
+        self.manifest["layers"][0]["mediaType"] = "application/vnd.docker.image.rootfs.diff.tar.gzip"
         self.assertTrue(self.verify()["artifact_consistency_verified"])
+
+    def test_oci_supported_image_layer_formats_and_int64_bounds(self):
+        for media_type in ("application/vnd.oci.image.layer.v1.tar",
+                           "application/vnd.oci.image.layer.v1.tar+gzip",
+                           "application/vnd.oci.image.layer.v1.tar+zstd"):
+            with self.subTest(media_type=media_type):
+                manifest = deepcopy(self.manifest)
+                manifest["config"]["size"] = 0
+                manifest["layers"][0].update(mediaType=media_type, size=2**63 - 1)
+                self.assertTrue(self.verify(manifest)["artifact_consistency_verified"])
+
+    def test_every_config_and_layer_requires_valid_descriptor_fields(self):
+        for field in ("config", "layers"):
+            descriptor = self.manifest["config"] if field == "config" else self.manifest["layers"][0]
+            bad = [None, {}, [], {"mediaType": descriptor["mediaType"], "digest": descriptor["digest"]}]
+            for key, values in (("mediaType", [None, "", 1, "not-a-media-type",
+                                                "application/vnd.oci.image.index.v1+json"]),
+                                ("digest", [None, "not-a-digest", "sha256:" + "b"*63,
+                                            "sha256:" + "B"*64, "sha512:" + "b"*128]),
+                                ("size", [None, -1, True, 1.0, "100", 2**63])):
+                bad.extend(dict(descriptor, **{key: value}) for value in values)
+            for value in bad:
+                with self.subTest(field=field, value=value):
+                    manifest = deepcopy(self.manifest)
+                    # Include a valid first layer to check all descriptors, not just one.
+                    manifest[field] = value if field == "config" else [manifest["layers"][0], value]
+                    with self.assertRaises(ValueError):
+                        self.verify(manifest)
+
+    def test_manifest_and_local_schema_require_integer_versions(self):
+        for value in (2.0, "2", True):
+            with self.subTest(manifest_version=value):
+                with self.assertRaises(ValueError):
+                    self.verify(dict(self.manifest, schemaVersion=value))
+        for value in (1.0, "1", True):
+            with self.subTest(local_version=value):
+                self.local["schema"] = value
+                with self.assertRaises(ValueError):
+                    self.verify()
+
+    def test_cli_rejects_all_independent_review_false_positives(self):
+        cases = []
+        for layers in ([None], [{}], [{"mediaType": self.manifest["layers"][0]["mediaType"],
+                                      "digest": "not-a-digest", "size": -1}]):
+            cases.append(dict(self.manifest, layers=layers))
+        missing_size = deepcopy(self.manifest)
+        del missing_size["config"]["size"]
+        cases.append(missing_size)
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            (folder / "build.json").write_text(json.dumps(self.build))
+            (folder / "local.json").write_text(json.dumps(self.local))
+            for manifest in cases:
+                with self.subTest(manifest=manifest):
+                    raw = json.dumps(manifest).encode()
+                    (folder / "manifest.json").write_bytes(raw)
+                    command = [sys.executable, "-m", "infrastructure.7e_sft.image_identity", "verify-published",
+                               "--build", str(folder / "build.json"), "--local-gate", str(folder / "local.json"),
+                               "--manifest", str(folder / "manifest.json"), "--image",
+                               "registry.example/part7@" + identity.digest(raw)]
+                    result = subprocess.run(command, capture_output=True, text=True, cwd=identity.ROOT)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("descriptor", result.stderr)
 
     def test_cli_success_and_failure_no_false_receipt(self):
         with tempfile.TemporaryDirectory() as temp:
