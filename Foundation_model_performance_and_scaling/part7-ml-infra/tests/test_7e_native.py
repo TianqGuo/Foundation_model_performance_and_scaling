@@ -256,6 +256,68 @@ class NativeSFTTests(unittest.TestCase):
             self.assertEqual(resolved["model"]["override_config"]["attn_implementation"],"flash_attention_2")
             self.assertEqual(resolved["trainer"]["total_training_steps"],4)
 
+    @unittest.skipUnless(SOURCE,"Set VERL_SFT_SOURCE for exact native config")
+    def test_cross_epoch_cli_and_actual_accepted_rows(self):
+        """Prepare a real bounded bundle and compose pinned Hydra; reject changed geometry."""
+        from dataclasses import replace
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root/"source.jsonl"
+            raw = "".join(json.dumps(dict(prompt=f"p{i}", response=f"r{i}"))+"\n" for i in range(12)).encode()
+            path.write_bytes(raw)
+            bundle = root/"bundle"
+            shell = runner.ROOT/"infrastructure/7e_sft/part7E.sh"
+            env = dict(os.environ, PART7_PYTHON=sys.executable)
+            command = ["bash",str(shell),"prepare","--source",str(path),"--expected-sha256",
+                       hashlib.sha256(raw).hexdigest(),"--output",str(bundle),"--train-count","8",
+                       "--eval-count","4","--epoch-batches","2","--total-steps","4","--checkpoint-step","2"]
+            subprocess.run(command,env=env,check=True,capture_output=True,text=True)
+            result = subprocess.run(["bash",str(shell),"train","--check-config","--bundle",str(bundle),
+                                     "--verl-source",SOURCE],env=env,check=True,capture_output=True,text=True)
+            self.assertIn("total_epochs: 2",result.stdout)
+            _, prepared, _ = runner.read_bundle(bundle)
+            native = runner.compose_config(Path(SOURCE),bundle,root/"model",root/"run",prepared)
+            self.assertEqual((native.trainer.total_epochs,native.trainer.total_training_steps,
+                              native.trainer.save_freq,native.data.part7.min_examples_per_file["train.jsonl"]),(2,4,2,8))
+            dataset = workload.RawSFTDataset(str(bundle/"train.jsonl"),FakeTokenizer(),native.data)
+            self.assertEqual(len(dataset),8)
+            class ExcludingTokenizer(FakeTokenizer):
+                def encode(self,text,*,add_special_tokens):
+                    return [1]*3000 if text==runner.read_bundle(bundle)[0]["train"][0]["prompt"] else super().encode(text,add_special_tokens=add_special_tokens)
+            with self.assertRaisesRegex(ValueError,"Too few usable"):
+                workload.RawSFTDataset(str(bundle/"train.jsonl"),ExcludingTokenizer(),native.data)
+            with self.assertRaisesRegex(ValueError,"differs from prepared bundle"):
+                runner.compose_config(Path(SOURCE),bundle,root/"model",root/"run",replace(prepared,total_steps=3))
+            checkpoint = import_module("infrastructure.7e_sft.checkpoint")
+            geometry = import_module("infrastructure.7e_sft.epoch_geometry")
+            identity = checkpoint.identity(replace(prepared,model_revision="a"*40),"b"*64,
+                {"config.json":"c"*64},{"packages":{"torch":"2.9.0"}} ,
+                image="cloud-host; image identity pending packaging")
+            self.assertEqual(identity["workload"]["epoch_batches"],2)
+            self.assertEqual(identity["workload"]["total_steps"],4)
+            from test_7e_resume_worker import payloads
+            expected = dict(schema=1,source_sha256="d"*64,native_tokens_sha256="e"*64,accepted_rows=8,
+                            dp_size=2,rank_batch_size=2,epoch_batches=2,sampler_seed=0,shuffle=True,drop_last=True,num_workers=0)
+            saved = payloads(root/"producer",2)
+            with self.assertRaisesRegex(ValueError,"requires accepted geometry"):
+                checkpoint.seal(saved,identity)
+            checkpoint.seal(saved,identity,epoch_geometry=expected)
+            self.assertEqual(checkpoint.resume_settings(saved,identity,4)["total_training_steps"],4)
+            with self.assertRaisesRegex(ValueError,"final schedule"):
+                checkpoint.resume_settings(saved,identity,3)
+            with patch.object(runner,"require_cloud_context",return_value="cloud-host"):
+                for controls in (dict(audit_next_batch=1),dict(stop_after_step=1),dict(resume_from=saved,stop_after_step=2)):
+                    with self.subTest(controls=controls), self.assertRaisesRegex(ValueError,"declared boundary"):
+                        runner.launch(bundle,root/"run",source=Path(SOURCE),**controls)
+                wrong = payloads(root/"wrong",1)
+                checkpoint.seal(wrong,identity,epoch_geometry=expected)
+                with self.assertRaisesRegex(ValueError,"boundary checkpoint"):
+                    runner.launch(bundle,root/"run",source=Path(SOURCE),resume_from=wrong)
+            # Two matching reports still must have the intended epoch geometry.
+            self.assertEqual(geometry.validate_geometry(expected,identity["workload"]),expected)
+            with self.assertRaisesRegex(ValueError,"declared boundary"):
+                geometry.validate_geometry(dict(expected,accepted_rows=4,epoch_batches=1),identity["workload"])
+
     @unittest.skipUnless(SOURCE,"Set VERL_SFT_SOURCE for native custom-dataset API checks")
     def test_real_native_dataset_factory_and_loader(self):
         """Execute the pinned factory/stdlib loader on fake token IDs, not a model."""
