@@ -59,9 +59,9 @@ environments alone; do not run it alongside another active Part 7 job.
 
 ## Main workflow — Git and one cloud command
 
-Commit and push the reviewed Part 7 changes from your local checkout to the branch
-you intend to run. Git is the preferred source-transfer method. The agent still
-needs explicit approval before staging/committing/pushing on your behalf.
+Commit and push the reviewed Part 7 changes to the feature branch you intend to
+run. Git is the preferred source-transfer method. Follow the current Part 7
+[feature-branch and pull-request workflow](../AGENTS.md).
 
 On a new cloud instance, clone the repository (with Git access configured):
 

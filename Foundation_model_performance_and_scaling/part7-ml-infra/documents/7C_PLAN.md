@@ -77,8 +77,8 @@ provide training coordination and synchronization.
   Do not assume the training image supports the serving stack unchanged.
 
 Core roadmap remains 7A–7D; optional 7E, TP/PP, Kueue and broader failure testing
-remain later decisions. Preserve Parts 1–6. No commits/pushes without approval;
-agree hardware/spending cap before paid provisioning.
+remain later decisions. Preserve Parts 1–6; follow the current Git workflow in
+[AGENTS.md](../AGENTS.md) and agree hardware/spending cap before paid provisioning.
 
 See [runbook](7C_RUNBOOK.md), [manifest guide](MANIFEST_GUIDE.md),
 [Q&A](QA.md) and [reading example](examples/7C_RAYJOB_EXAMPLE.yaml).

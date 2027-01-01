@@ -99,8 +99,8 @@ rsync -az --exclude=__pycache__ --exclude='.env*' --exclude='.cache' \
 ```
 
 This merges both source trees into the existing checkout without copying model
-files. Git push/clone/pull remains the preferred delivery route, performed only
-with your approval. Do not transfer credentials, models, environments or results.
+files. Git push/clone/pull remains the preferred delivery route; follow the current
+Git workflow in [AGENTS.md](../AGENTS.md). Do not transfer credentials, models, environments or results.
 
 ## End-to-end workflow and code map
 

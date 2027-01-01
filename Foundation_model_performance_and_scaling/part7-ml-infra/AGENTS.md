@@ -28,7 +28,11 @@
   restoration audits and image/RayJob/E2E remain pending. Checkpoint byte-integrity,
   guarded resume and private Hub transfer helpers are implemented but cloud-unverified. Other extensions
   still require a separate decision.
-- Do not stage, commit or push without explicit user approval.
+- For Part 7 work within the selected roadmap, use an isolated feature branch and
+  make commits, push that branch, and open or update a pull request as needed
+  without per-change approval. Keep `master` untouched until the user reviews
+  and merges; never force-push or overwrite the user's local edits. This Part 7
+  workflow supersedes older Git approval conventions referenced from other parts.
 
 ## Execution and code
 
@@ -66,7 +70,7 @@
   and explain how uncommitted code reaches the instance without requiring a push.
 - Prefer Git push/clone/pull for source delivery and the milestone shell runner
   for cloud execution. Rsync is an alternative for uncommitted source or ignored
-  data/artifacts; commits and pushes still require explicit approval.
+  data/artifacts. Follow the feature-branch and pull-request workflow above.
 - Record resolved configuration, dependency/model/data identities, placement,
   metrics, logs and limitations. Mark GPU verification pending until reviewed.
 - Prove two actual training ranks and sharded state; flags alone are insufficient.
