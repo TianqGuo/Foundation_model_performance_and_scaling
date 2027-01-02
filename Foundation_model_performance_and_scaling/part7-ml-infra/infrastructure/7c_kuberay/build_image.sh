@@ -29,6 +29,11 @@ fi
 if [[ -n "${DOCKER_CONFIG:-}" ]]; then
   docker_command+=(--config "$DOCKER_CONFIG")
 fi
+# Capture exactly the source files intended for COPY, before building. The
+# native candidate gate compares these bytes with the current reviewed checkout
+# and with the source inside the built image.
+manifest_tool="$part7_root/infrastructure/7e_sft/source_manifest.py"
+python3 -B "$manifest_tool" --root "$part7_root" > "$build_output/source_manifest.json"
 uv_reference="ghcr.io/astral-sh/uv:0.12.19"
 "${docker_command[@]}" pull --platform linux/amd64 "$uv_reference" 2>&1 | tee "$build_output/uv_pull.log"
 uv_image="$("${docker_command[@]}" image inspect --format '{{index .RepoDigests 0}}' "$uv_reference")"
@@ -45,19 +50,23 @@ CHECK
 "${docker_command[@]}" build --pull --platform linux/amd64 --build-arg "BASE_IMAGE=$base_image" --build-arg "UV_IMAGE=$uv_image" \
   -f "$part7_root/infrastructure/7c_kuberay/Dockerfile" -t "$local_tag" "$part7_root" \
   2>&1 | tee "$build_output/build.log"
+python3 -B "$manifest_tool" --root "$part7_root" > "$build_output/source_manifest_after.json"
+cmp "$build_output/source_manifest.json" "$build_output/source_manifest_after.json" || {
+  echo 'Copied source changed during build; no build receipt emitted.' >&2
+  exit 1
+}
 image_id="$("${docker_command[@]}" image inspect --format '{{.Id}}' "$local_tag")"
-python3 - "$build_output" "$base_reference" "$base_image" "$local_tag" "$image_id" "$part7_root" "$uv_image" <<'RECEIPT'
-import hashlib
+python3 - "$build_output" "$base_reference" "$base_image" "$local_tag" "$image_id" "$uv_image" <<'RECEIPT'
 import json
 from pathlib import Path
 import sys
-output, reference, digest, tag, image_id, root, uv_image = sys.argv[1:]
-root = Path(root)
-identities = {}
-for relative in ('infrastructure/7c_kuberay/Dockerfile', 'infrastructure/7a_verl/environment/requirements.lock'):
-    identities[relative] = hashlib.sha256((root / relative).read_bytes()).hexdigest()
+output, reference, digest, tag, image_id, uv_image = sys.argv[1:]
+project_source = json.loads((Path(output) / 'source_manifest.json').read_text())
+identities = {relative: project_source[relative] for relative in (
+    'infrastructure/7c_kuberay/Dockerfile', 'infrastructure/7a_verl/environment/requirements.lock')}
 receipt = dict(base_reference=reference, base_digest=digest, local_tag=tag,
                local_configuration_id=image_id, uv_digest=uv_image, source_hashes=identities,
+               project_source_hashes=project_source,
                published=False, gpu_verified=False)
 (Path(output) / 'image_build.json').write_text(json.dumps(receipt, indent=2) + '\n')
 RECEIPT

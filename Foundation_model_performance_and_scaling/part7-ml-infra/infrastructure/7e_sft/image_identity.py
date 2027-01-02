@@ -15,6 +15,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 runtime = import_module("infrastructure.7e_sft.runtime_check")
 platform = import_module("infrastructure.7c_kuberay.render")
+source_manifest = import_module("infrastructure.7e_sft.source_manifest")
 MANIFEST_TYPES = {
     "application/vnd.oci.image.manifest.v1+json": "application/vnd.oci.image.config.v1+json",
     "application/vnd.docker.distribution.manifest.v2+json": "application/vnd.docker.container.image.v1+json",
@@ -74,11 +75,19 @@ def validate_build(build):
                      "infrastructure/7a_verl/environment/requirements.lock"):
         if build["source_hashes"].get(relative) != hashlib.sha256((ROOT / relative).read_bytes()).hexdigest():
             raise ValueError(f"Build recipe/lock identity mismatch: {relative}")
+    if build.get("project_source_hashes") != source_manifest.source_hashes(ROOT):
+        raise ValueError("Build copied-source manifest differs from reviewed checkout; rebuild required")
     return image
 
 
-def validate_gate(result):
-    """Require a successful model-free runtime receipt for this reviewed source."""
+def validate_gate(result, expected_source):
+    """Require a successful runtime receipt matching the already validated build.
+
+    The build map is the common reference; a second independent host snapshot
+    could otherwise authorize a different image if the checkout changed mid-check.
+    """
+    if result.get("project_source_hashes") != expected_source:
+        raise ValueError("Candidate copied-source manifest differs from validated build; rebuild required")
     runtime.validate_versions(result["packages"])
     contract = ROOT / "infrastructure/7e_sft/environment/source_contract.json"
     lock = ROOT / "infrastructure/7a_verl/environment/requirements.lock"
@@ -94,6 +103,12 @@ def validate_gate(result):
     for key in ("model_loaded", "gpu_execution_verified", "training_state_recovery_verified"):
         if result.get(key) is not False:
             raise ValueError(f"Model-free runtime receipt must have {key}=false")
+
+
+def verify_host_unchanged(expected_source):
+    """Reject source drift before emitting success (not an atomic filesystem lock)."""
+    if source_manifest.source_hashes(ROOT) != expected_source:
+        raise ValueError("Host copied-source manifest changed during verification; retry from reviewed checkout")
 
 
 def collect_local(build):
@@ -114,7 +129,8 @@ def collect_local(build):
         "/opt/part7/infrastructure/7e_sft/part7E.sh", "runtime",
     ])
     result = json.loads(raw)
-    validate_gate(result)
+    validate_gate(result, build["project_source_hashes"])
+    verify_host_unchanged(build["project_source_hashes"])
     return {"schema": 1, "local_configuration_id": image, "platform": "linux/amd64",
             "runtime_gate": result}
 
@@ -132,7 +148,7 @@ def verify_published(build, local, reference, manifest_bytes):
             or local.get("platform") != "linux/amd64"
             or local.get("local_configuration_id") != image):
         raise ValueError("Local runtime receipt does not identify this build")
-    validate_gate(local["runtime_gate"])
+    validate_gate(local["runtime_gate"], build["project_source_hashes"])
     platform.pinned_image(reference)
     expected = reference.rsplit("@", 1)[1]
     actual = digest(manifest_bytes)
@@ -153,6 +169,7 @@ def verify_published(build, local, reference, manifest_bytes):
         raise ValueError("Expected image layer descriptors")
     for index, layer in enumerate(manifest["layers"]):
         descriptor_digest(layer, LAYER_TYPES[media_type], f"Layer {index}")
+    verify_host_unchanged(build["project_source_hashes"])
     return {"schema": 1, "local_configuration_id": image, "registry_reference": reference,
             "manifest_digest": actual, "artifact_consistency_verified": True,
             "pod_identity_verified": False, "gpu_execution_verified": False,

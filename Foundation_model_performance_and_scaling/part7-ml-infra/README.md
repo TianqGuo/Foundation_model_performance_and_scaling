@@ -16,7 +16,7 @@ now wired into native resume workers and CPU-tested through the pinned handler.
 Opt-in actual-batch and pre-call RNG receipts are wired for both phases;
 CPU tests exercise strict parent comparison. The native candidate runtime gate is
 now separately callable and checks exact critical package/checkout identity;
-offline manifest/config identity comparison is CPU-tested; actual candidate
+copied infrastructure/workload source and offline manifest/config identity comparisons are CPU-tested; actual candidate
 image build, publication, imports and pod identity are unverified. Actual cloud training and complete recovery
 remain pending. Broader
 scaling/shared-pool work
