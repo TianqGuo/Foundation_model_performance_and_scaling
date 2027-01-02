@@ -15,6 +15,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 runtime = import_module("infrastructure.7e_sft.runtime_check")
 platform = import_module("infrastructure.7c_kuberay.render")
+source_manifest = import_module("infrastructure.7e_sft.source_manifest")
 MANIFEST_TYPES = {
     "application/vnd.oci.image.manifest.v1+json": "application/vnd.oci.image.config.v1+json",
     "application/vnd.docker.distribution.manifest.v2+json": "application/vnd.docker.container.image.v1+json",
@@ -74,11 +75,15 @@ def validate_build(build):
                      "infrastructure/7a_verl/environment/requirements.lock"):
         if build["source_hashes"].get(relative) != hashlib.sha256((ROOT / relative).read_bytes()).hexdigest():
             raise ValueError(f"Build recipe/lock identity mismatch: {relative}")
+    if build.get("project_source_hashes") != source_manifest.source_hashes(ROOT):
+        raise ValueError("Build copied-source manifest differs from reviewed checkout; rebuild required")
     return image
 
 
 def validate_gate(result):
     """Require a successful model-free runtime receipt for this reviewed source."""
+    if result.get("project_source_hashes") != source_manifest.source_hashes(ROOT):
+        raise ValueError("Candidate copied-source manifest differs from reviewed checkout; rebuild required")
     runtime.validate_versions(result["packages"])
     contract = ROOT / "infrastructure/7e_sft/environment/source_contract.json"
     lock = ROOT / "infrastructure/7a_verl/environment/requirements.lock"

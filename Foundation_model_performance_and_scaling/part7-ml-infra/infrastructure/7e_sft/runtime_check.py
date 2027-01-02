@@ -45,6 +45,7 @@ def check_runtime(source):
     model, distributed group or training loop is created. GPU verification remains
     pending until actual two-rank evidence is reviewed.
     """
+    copied_source = import_module("infrastructure.7e_sft.source_manifest").source_hashes(ROOT)
     launcher = import_module("infrastructure.7e_sft.run_7e")
     contract = launcher.verify_verl_source(source)
     versions = validate_versions({name:metadata.version(name) for name in CORE_VERSIONS})
@@ -69,7 +70,7 @@ def check_runtime(source):
         {"input_ids":torch.tensor([4,5]),"position_ids":torch.arange(2),"loss_mask":torch.tensor([0,1])}])
     if not batch["input_ids"].is_nested or batch["input_ids"].values().numel() != 5:
         raise ValueError("Native no-padding collator contract failed")
-    return dict(packages=versions,source_commit=contract["commit"],cuda_runtime=torch.version.cuda,
+    return dict(project_source_hashes=copied_source,packages=versions,source_commit=contract["commit"],cuda_runtime=torch.version.cuda,
         source_contract_sha256=hashlib.sha256((Path(__file__).parent/"environment/source_contract.json").read_bytes()).hexdigest(),
         environment_lock_sha256=hashlib.sha256((ROOT/"infrastructure/7a_verl/environment/requirements.lock").read_bytes()).hexdigest(),
         native_entrypoint="verl.trainer.sft_trainer",model_loaded=False,gpu_execution_verified=False,
