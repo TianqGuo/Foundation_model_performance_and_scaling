@@ -49,12 +49,25 @@ python -m infrastructure.7e_sft.image_identity check-local \
   --build "$BUILD_RECEIPT" > local_gate.json
 ```
 
+The build wrapper snapshots relative paths and SHA-256 for all regular files
+in the two copied source trees (`infrastructure/` and `workloads/`) before
+building, then rejects changes before issuing its receipt. Generated
+`__pycache__` directories are excluded, matching the Docker ignore rules;
+unexpected private/artifact paths and links are rejected. Build from a clean
+reviewed checkout without datasets, credentials or loose bytecode in those trees.
+The native runtime gate independently hashes the files actually in the candidate
+container. Both the build and runtime manifests must match the current host
+checkout exactly, including file membership. A stale runner with unchanged
+Dockerfile and dependency lock therefore cannot pass. Older receipts without
+copied-source hashes require a fresh build/gate. This verifies consistency of
+trusted source bytes, not signed Git provenance or a hostile container.
+
 The wrapper checks the build recipe/lock and the local linux/amd64 configuration
 ID via Docker inspect, then runs that exact ID with pull disabled, no network,
 runc (no NVIDIA runtime or GPU device requests), no host volumes, and the existing
 model-free runtime gate. It emits an envelope only after the gate succeeds.
 Docker must already be accessible on the authorized host. Retain the original
-build receipt, local_gate.json, stderr and exit code with the reviewed Git tree.
+build receipt, source_manifest.json, local_gate.json, stderr and exit code with the reviewed Git tree.
 A correct tag or even a matching package version does not prove the tested
 image is the one being deployed.
 
@@ -176,7 +189,8 @@ Future cloud E2E                              [manifest renderer only]
 | `trainer_load_audit.py`, `epoch_handler.py`, `epoch_geometry.py`, `epoch_resume.py` | Verify rank cursor bytes and accepted-data geometry; choose and apply a guarded native deferred-cursor or fresh-epoch policy with separate receipts. |
 | `render.py` | CPU-only immutable RayJob manifest; two-GPU entrypoint and native phase controls. |
 | `image_identity.py` | Local immutable-ID gate and offline raw manifest/config digest comparison (no publication or GPU proof). |
-| `runtime_check.py` | Standalone candidate image CLI, exact critical dependency and checkout origin checks, native APIs and tiny CPU collator. |
+| `runtime_check.py` | Standalone candidate image CLI, copied source, exact critical dependency and checkout origin checks, native APIs and tiny CPU collator. |
+| `source_manifest.py` | Deterministic copied-tree content manifest; rejects links and unexpected artifact paths. |
 | `environment/requirements.in` | Reuses the accepted 7A lock as an initial SFT candidate. |
 | `environment/source_contract.json` | Reviewed upstream file hashes and exact verl commit. |
 

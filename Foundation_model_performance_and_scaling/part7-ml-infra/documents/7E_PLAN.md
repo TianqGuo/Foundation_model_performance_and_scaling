@@ -285,7 +285,13 @@ altered manifests, wrong config IDs, indexes and failed gate commands. The
 candidate gate additionally validates the config and every layer descriptor's
 object shape, supported image media type, SHA-256 address and nonnegative int64
 size. Regression tests reject malformed metadata even with a matching raw hash
-and configuration ID. Actual image build/publish, referenced blobs, imported
+and configuration ID. The build receipt now captures content hashes of the
+copied infrastructure/workload trees before and after build; the candidate
+runtime reports its independently computed manifest. Host, build and runtime
+must match exact membership and bytes, so changed launcher/adapter code with
+the same dependency lock cannot pass. CPU tests verify stale and legacy
+receipts fail and the real build wrapper refuses changed source (mock Docker).
+Actual image build/publish, referenced blobs, imported
 runtime, pod image identity and GPU placement remain unverified; the helper is
 evidence consistency, not attestation. See the runbook for commands.
 
