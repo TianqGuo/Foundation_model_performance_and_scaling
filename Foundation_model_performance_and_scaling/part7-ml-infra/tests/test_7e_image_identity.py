@@ -3,6 +3,8 @@ from copy import deepcopy
 from importlib import import_module
 import hashlib
 import json
+import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -119,6 +121,82 @@ class ImageIdentityTests(unittest.TestCase):
         del self.build["project_source_hashes"]
         with self.assertRaisesRegex(ValueError, "copied-source"):
             identity.validate_build(self.build)
+
+    def test_check_local_cli_rejects_concurrent_host_edit(self):
+        """The old CLI passed when candidate matched the changed host, not build."""
+        relative = "workloads/sft_workload.py"
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            host = directory / "host"
+            host.mkdir()
+            for name in identity.source_manifest.SOURCE_DIRS:
+                shutil.copytree(identity.ROOT / name, host / name,
+                                ignore=shutil.ignore_patterns("__pycache__"))
+            original = (host / relative).read_bytes()
+            changed = original + b"\n# concurrent edit\n"
+            (directory / "changed.py").write_bytes(changed)
+            (directory / "build.json").write_text(json.dumps(self.build))
+            docker = directory / "docker"
+            docker.write_text("""#!/usr/bin/env python3
+import json, os, pathlib, sys
+d = pathlib.Path(os.environ["PROBE_ROOT"])
+if sys.argv[1:3] == ["image", "inspect"]:
+    print(json.dumps([{"Id": "sha256:" + "a"*64, "Os": "linux", "Architecture": "amd64"}]))
+elif sys.argv[1] == "run":
+    if os.environ["EDIT_HOST"] == "1":
+        (d / "host/workloads/sft_workload.py").write_bytes((d / "changed.py").read_bytes())
+    print((d / "runtime.json").read_text())
+else:
+    sys.exit(2)
+""")
+            docker.chmod(0o755)
+            command = [sys.executable, "-B", "-m", "infrastructure.7e_sft.image_identity",
+                       "check-local", "--build", str(directory / "build.json")]
+            for edit, candidate_changed in ((False, False), (True, True), (True, False)):
+                with self.subTest(edit=edit, candidate_changed=candidate_changed):
+                    (host / relative).write_bytes(original)
+                    receipt = deepcopy(self.gate)
+                    if candidate_changed:
+                        receipt["project_source_hashes"][relative] = hashlib.sha256(changed).hexdigest()
+                    (directory / "runtime.json").write_text(json.dumps(receipt))
+                    result = subprocess.run(command, cwd=host, capture_output=True, text=True,
+                        env=dict(os.environ, PATH=str(directory) + os.pathsep + os.environ["PATH"],
+                                 PYTHONPATH=str(host), PROBE_ROOT=str(directory), EDIT_HOST=str(int(edit))))
+                    if edit:
+                        self.assertEqual(result.returncode, 1, result.stdout)
+                        self.assertEqual(result.stdout, "")
+                        self.assertIn("copied-source", result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(json.loads(result.stdout)["runtime_gate"], receipt)
+
+    def test_verify_published_rejects_different_build_and_runtime_snapshots(self):
+        """Even if each receipt individually matches a distinct host snapshot."""
+        old = self.build["project_source_hashes"]
+        new = dict(old, **{"workloads/sft_workload.py": "b" * 64})
+        self.local["runtime_gate"] = dict(self.gate, project_source_hashes=new)
+        with patch.object(identity.source_manifest, "source_hashes", side_effect=[old, new]):
+            with self.assertRaisesRegex(ValueError, "copied-source"):
+                self.verify()
+
+    def test_verify_published_rechecks_host_after_manifest_validation(self):
+        """Host edits after receipt validation cannot emit a success receipt."""
+        old = self.build["project_source_hashes"]
+        new = dict(old, **{"workloads/sft_workload.py": "b" * 64})
+        # Old code uses two snapshots before validating the registry descriptor.
+        # Model a later edit when the last layer descriptor has been validated.
+        state = {"source": old}
+        original = identity.descriptor_digest
+        def descriptor(*args, **kwargs):
+            value = original(*args, **kwargs)
+            if args[2].startswith("Layer"):
+                state["source"] = new
+            return value
+        with patch.object(identity.source_manifest, "source_hashes",
+                          side_effect=lambda root: state["source"]), patch.object(
+                          identity, "descriptor_digest", side_effect=descriptor):
+            with self.assertRaisesRegex(ValueError, "copied-source"):
+                self.verify()
 
     def test_local_gate_failure_propagates(self):
         with patch.object(identity.subprocess, "check_output", side_effect=[
