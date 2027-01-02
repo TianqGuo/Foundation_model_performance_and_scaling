@@ -56,8 +56,14 @@ building, then rejects changes before issuing its receipt. Generated
 unexpected private/artifact paths and links are rejected. Build from a clean
 reviewed checkout without datasets, credentials or loose bytecode in those trees.
 The native runtime gate independently hashes the files actually in the candidate
-container. Both the build and runtime manifests must match the current host
-checkout exactly, including file membership. A stale runner with unchanged
+container. Both the build and runtime manifests must match each other directly
+and the current host checkout exactly, including file membership. The checker
+uses the validated build map as its common reference and rechecks the host
+after the local runtime or published-manifest checks, before emitting success.
+Otherwise a host edit during the potentially slow runtime gate could allow two
+different maps to pass against different host snapshots. Run from a stable
+reviewed checkout: the before/after comparison is not an atomic filesystem
+lock and cannot prove that bytes did not change and revert between snapshots. A stale runner with unchanged
 Dockerfile and dependency lock therefore cannot pass. Older receipts without
 copied-source hashes require a fresh build/gate. This verifies consistency of
 trusted source bytes, not signed Git provenance or a hostile container.
