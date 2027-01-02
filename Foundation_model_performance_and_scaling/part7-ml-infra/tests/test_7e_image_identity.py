@@ -19,7 +19,8 @@ def gate_fixture():
     root = identity.ROOT
     contract = root / "infrastructure/7e_sft/environment/source_contract.json"
     lock = root / "infrastructure/7a_verl/environment/requirements.lock"
-    return dict(packages=identity.runtime.CORE_VERSIONS.copy(),
+    return dict(project_source_hashes=identity.source_manifest.source_hashes(root),
+                packages=identity.runtime.CORE_VERSIONS.copy(),
                 source_commit=json.loads(contract.read_text())["commit"],
                 source_contract_sha256=hashlib.sha256(contract.read_bytes()).hexdigest(),
                 environment_lock_sha256=hashlib.sha256(lock.read_bytes()).hexdigest(),
@@ -30,7 +31,9 @@ def gate_fixture():
 
 class ImageIdentityTests(unittest.TestCase):
     def setUp(self):
-        self.build = {"local_configuration_id": IMAGE, "source_hashes": {
+        self.build = {"local_configuration_id": IMAGE,
+                      "project_source_hashes": identity.source_manifest.source_hashes(identity.ROOT),
+                      "source_hashes": {
             relative: hashlib.sha256((identity.ROOT / relative).read_bytes()).hexdigest()
             for relative in ("infrastructure/7c_kuberay/Dockerfile",
                              "infrastructure/7a_verl/environment/requirements.lock")}}
@@ -80,6 +83,42 @@ class ImageIdentityTests(unittest.TestCase):
             run.assert_not_called()
         with self.assertRaises(ValueError):
             self.verify()
+
+    def test_stale_copied_source_rejected_before_docker_or_published_success(self):
+        # Keep recipe and dependency lock unchanged, alter only a copied runner.
+        runner = "infrastructure/7e_sft/run_7e.py"
+        self.build["project_source_hashes"][runner] = "0" * 64
+        with patch.object(identity.subprocess, "check_output") as run:
+            with self.assertRaisesRegex(ValueError, "copied-source"):
+                identity.collect_local(self.build)
+            run.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "copied-source"):
+            self.verify()
+
+    def test_stale_candidate_or_legacy_receipt_rejected(self):
+        for mutation in ("changed", "missing", "extra", "legacy"):
+            with self.subTest(mutation=mutation):
+                self.local["runtime_gate"] = deepcopy(self.gate)
+                hashes = self.local["runtime_gate"]["project_source_hashes"]
+                runner = "infrastructure/7e_sft/run_7e.py"
+                if mutation == "changed":
+                    hashes[runner] = "1" * 64
+                elif mutation == "missing":
+                    del hashes[runner]
+                elif mutation == "extra":
+                    hashes["workloads/stale.py"] = "2" * 64
+                else:
+                    del self.local["runtime_gate"]["project_source_hashes"]
+                with self.assertRaisesRegex(ValueError, "copied-source"):
+                    self.verify()
+                with patch.object(identity.subprocess, "check_output", side_effect=[
+                    json.dumps([{"Id": IMAGE, "Os": "linux", "Architecture": "amd64"}]).encode(),
+                    json.dumps(self.local["runtime_gate"]).encode()]):
+                    with self.assertRaisesRegex(ValueError, "copied-source"):
+                        identity.collect_local(self.build)
+        del self.build["project_source_hashes"]
+        with self.assertRaisesRegex(ValueError, "copied-source"):
+            identity.validate_build(self.build)
 
     def test_local_gate_failure_propagates(self):
         with patch.object(identity.subprocess, "check_output", side_effect=[
