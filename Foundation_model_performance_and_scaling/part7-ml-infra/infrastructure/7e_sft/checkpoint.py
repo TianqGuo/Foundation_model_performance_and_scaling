@@ -2,7 +2,7 @@
 
 Byte checks do not deserialize tensors or establish successful state restoration.
 """
-from dataclasses import asdict
+from dataclasses import asdict, fields
 from importlib import import_module
 import argparse
 import hashlib
@@ -18,6 +18,9 @@ transfer = import_module("infrastructure.7c_kuberay.checkpoint_transfer")
 settings = import_module("infrastructure.7e_sft.config")
 geometry = import_module("infrastructure.7e_sft.epoch_geometry")
 MANIFEST = "sft_checkpoint_manifest.json"
+SCHEDULE_FIELDS = frozenset(("total_steps", "checkpoint_step", "epoch_batches"))
+FULL_WORKLOAD_FIELDS = frozenset(field.name for field in fields(settings.SFTConfig))
+LEGACY_WORKLOAD_FIELDS = FULL_WORKLOAD_FIELDS - SCHEDULE_FIELDS
 
 
 def inventory(root):
@@ -59,14 +62,17 @@ def inventory(root):
 def identity(config, bundle_sha256, model_files, runtime, *, image):
     """Build portable training identity from config, bundle/assets, runtime and image.
 
-    Exclude paths and the final-step/save-frequency controls, allowing continuation
-    limits to change. Include adapter/source/dependency hashes and all other bounded
+    Exclude paths and the final-step/save-frequency controls for the default
+    single-epoch experiment, allowing continuation limits to change. Include adapter/source/dependency hashes and all other bounded
     workload settings. Returns JSON-compatible metadata; rejects unresolved model.
     """
     config.validate(cloud=True)
     workload = asdict(config)
-    for name in ("total_steps", "checkpoint_step"):
-        workload.pop(name)
+    if config.epoch_batches is None:
+        # Preserve legacy single-epoch identity; the boundary experiment instead
+        # binds the full planned schedule (not the temporary producer stop).
+        for name in SCHEDULE_FIELDS:
+            workload.pop(name)
     result = dict(verl_commit=settings.VERL_COMMIT, workload=workload,
                   bundle_sha256=bundle_sha256, model_files=model_files,
                   source_contract_sha256=common.digest(Path(__file__).parent/"environment/source_contract.json"),
@@ -92,9 +98,20 @@ def validate_identity(value):
     if not isinstance(image,str) or not (re.fullmatch(r"[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}",image)
             or image == "cloud-host; image identity pending packaging"):
         raise ValueError("Checkpoint requires image identity or explicit unpackaged host scope")
-    workload = value.get("workload",{})
+    workload = value.get("workload")
+    # Check the key set before constructing the dataclass: its defaults are
+    # appropriate for preparing a new run, not for reconstructing sealed evidence.
+    if not isinstance(workload, dict) or set(workload) not in (FULL_WORKLOAD_FIELDS, LEGACY_WORKLOAD_FIELDS):
+        raise ValueError("Incomplete or unsupported native SFT checkpoint workload fields")
     if not re.fullmatch(r"[0-9a-f]{40}",str(workload.get("model_revision",""))) or workload.get("world_size") != 2:
         raise ValueError("Checkpoint requires a pinned model and two ranks")
+    if set(workload) == FULL_WORKLOAD_FIELDS:
+        if workload["epoch_batches"] is None:
+            raise ValueError("Cross-epoch checkpoint requires a declared boundary")
+        try:
+            settings.SFTConfig(**workload).validate(cloud=True)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Invalid cross-epoch checkpoint schedule") from exc
     files = value.get("model_files")
     if not isinstance(files,dict) or not files or any(not re.fullmatch(r"[0-9a-f]{64}",str(v)) for v in files.values()):
         raise ValueError("Model asset hashes are required")
@@ -108,6 +125,18 @@ def validate_identity(value):
         raise ValueError("Checkpoint source/adapter/dependency identity differs")
 
 
+def validate_saved_step(step, workload):
+    """Check typed, positive step and the sealed cross-epoch update budget.
+
+    Single-epoch legacy identities intentionally omit the final limit; do not
+    infer it from configuration defaults when verifying historical checkpoints.
+    """
+    if type(step) is not int or step < 1:
+        raise ValueError("Invalid native SFT checkpoint step")
+    if "epoch_batches" in workload and step > workload["total_steps"]:
+        raise ValueError("Cross-epoch checkpoint step exceeds declared total steps")
+
+
 def seal(root, provenance, *, epoch_geometry=None):
     """Write a new manifest after a successful joined native producer; return metadata.
 
@@ -118,6 +147,7 @@ def seal(root, provenance, *, epoch_geometry=None):
     root = Path(root)
     validate_identity(provenance)
     step, files = inventory(root)
+    validate_saved_step(step, provenance["workload"])
     if int((root.parent/"latest_checkpointed_iteration.txt").read_text().strip()) < step:
         raise ValueError("Producer checkpoint tracker is behind saved step")
     target = root/MANIFEST
@@ -126,6 +156,8 @@ def seal(root, provenance, *, epoch_geometry=None):
     value = dict(schema=1, trainer="verl_sft_engine", step=step, world_size=2, fsdp_version=2,
                  identity=provenance, files={name:dict(bytes=path.stat().st_size,sha256=common.digest(path))
                                            for name,path in sorted(files.items())})
+    if provenance["workload"].get("epoch_batches") is not None and epoch_geometry is None:
+        raise ValueError("Cross-epoch checkpoint requires accepted geometry")
     if epoch_geometry is not None:
         value["epoch_geometry"] = geometry.validate_geometry(epoch_geometry, provenance["workload"])
     temporary = root/(MANIFEST+".tmp")
@@ -148,6 +180,8 @@ def verify(root):
     if (value.get("schema"),value.get("trainer"),value.get("world_size"),value.get("fsdp_version")) != (1,"verl_sft_engine",2,2):
         raise ValueError("Native checkpoint manifest schema/topology mismatch")
     validate_identity(value["identity"])
+    if value["identity"]["workload"].get("epoch_batches") is not None and "epoch_geometry" not in value:
+        raise ValueError("Cross-epoch checkpoint requires accepted geometry")
     if "epoch_geometry" in value:
         geometry.validate_geometry(value["epoch_geometry"], value["identity"]["workload"])
     for name in value["files"]:
@@ -155,6 +189,7 @@ def verify(root):
         if path.is_absolute() or ".." in path.parts or str(path) != name:
             raise ValueError("Unsafe checkpoint manifest path")
     step, files = inventory(root)
+    validate_saved_step(value.get("step"), value["identity"]["workload"])
     if step != value.get("step") or set(files) != set(value["files"]):
         raise ValueError("Checkpoint step/file inventory differs")
     for name,path in files.items():
@@ -175,6 +210,10 @@ def resume_settings(root, expected_identity, total_steps):
         raise ValueError("Current workload/model/runtime differs from checkpoint")
     if type(total_steps) is not int or total_steps <= saved["step"]:
         raise ValueError("Final total-step limit must exceed saved checkpoint step")
+    workload = saved["identity"]["workload"]
+    if workload.get("epoch_batches") is not None and (
+            saved["step"] != workload["epoch_batches"] or total_steps != workload["total_steps"]):
+        raise ValueError("Cross-epoch resume must preserve the declared boundary and final schedule")
     return dict(resume_mode="resume_path",resume_from_path=str(Path(root).resolve()),
                 total_training_steps=total_steps)
 

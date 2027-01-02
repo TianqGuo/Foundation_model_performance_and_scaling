@@ -183,6 +183,9 @@ def compose_config(source, bundle, model, output, config):
     config.validate()
     if prepared.model_repo != config.model_repo or (prepared.model_revision is not None and prepared.model_revision != config.model_revision):
         raise ValueError("Requested model differs from prepared bundle")
+    if (prepared.epoch_batches is not None or config.epoch_batches is not None) and replace(
+            config, model_revision=prepared.model_revision) != prepared:
+        raise ValueError("Cross-epoch configuration differs from prepared bundle")
     if config.eval_count < config.global_batch_size():
         raise ValueError("Native held-out evaluation requires at least one complete global batch")
     with initialize_config_dir(config_dir=str(Path(__file__).parent/"config"), version_base="1.3"):
@@ -196,12 +199,13 @@ def compose_config(source, bundle, model, output, config):
     native.data.max_length = config.max_sequence_length
     native.data.part7.file_hashes = {str((Path(bundle)/name).resolve()):hashlib.sha256((Path(bundle)/name).read_bytes()).hexdigest()
         for name in ("train.jsonl","evaluation.jsonl")}
-    native.data.part7.min_examples_per_file = {"train.jsonl":config.total_steps*config.global_batch_size(),
+    native.data.part7.min_examples_per_file = {"train.jsonl":config.min_train_examples(),
                                               "evaluation.jsonl":config.global_batch_size()}
     native.data.part7.report_dir = str(Path(output)/"dataset_reports")
     native.model.path = str(model)
     native.engine.seed = config.seed
     native.optim.lr = config.learning_rate
+    native.trainer.total_epochs = config.native_epochs()
     native.trainer.total_training_steps = config.total_steps
     native.trainer.save_freq = config.checkpoint_step
     native.trainer.test_freq = config.checkpoint_step
@@ -285,8 +289,17 @@ def launch(bundle, output, *, source, model_revision=None, resume_from=None, sto
     if audit_next_batch is not None and (resume_from is not None or stop_after_step is not None or
             type(audit_next_batch) is not int or not 1 <= audit_next_batch < config.total_steps):
         raise ValueError("Next-batch baseline must be uninterrupted and reach its target")
+    if config.epoch_batches is not None:
+        # Keep the intended three-phase boundary experiment explicit. Do not
+        # silently turn it into a midpoint test or shorten resumed training.
+        if (audit_next_batch is not None and audit_next_batch != config.epoch_batches
+                or stop_after_step is not None and (resume_from is not None
+                                                    or stop_after_step != config.epoch_batches)):
+            raise ValueError("Cross-epoch audit/producer stop must use the declared boundary")
     saved = checkpoint.verify(resume_from) if resume_from is not None else None
     if saved is not None:
+        if config.epoch_batches is not None and saved["step"] != config.epoch_batches:
+            raise ValueError("Cross-epoch resume requires the declared boundary checkpoint")
         if "epoch_geometry" not in saved:
             raise ValueError("Native epoch resume requires producer geometry; regenerate legacy checkpoint")
         if saved["identity"]["bundle_sha256"] != bundle_hash or saved["identity"]["workload"]["model_repo"] != config.model_repo:

@@ -27,6 +27,8 @@ class SFTConfig:
     total_steps: int = 4
     checkpoint_step: int = 2
     learning_rate: float = 1e-5
+    # Opt-in: known exact accepted epoch length for a two-epoch boundary smoke.
+    epoch_batches: int | None = None
 
     def validate(self, *, cloud=False):
         """Return self after strict bounds/identity checks; reject unsupported topology.
@@ -53,13 +55,34 @@ class SFTConfig:
             raise ValueError("Checkpoint step must precede the final step")
         if isinstance(self.learning_rate, bool) or not isinstance(self.learning_rate, (int, float)) or not math.isfinite(self.learning_rate) or not 0 < self.learning_rate <= 1e-3:
             raise ValueError("Learning rate must be finite and in (0,1e-3]")
-        if self.total_steps * self.global_batch_size() > self.train_count:
-            raise ValueError("Bounded experiment must fit in the selected training prefix")
+        if self.epoch_batches is None:
+            if self.total_steps * self.global_batch_size() > self.train_count:
+                raise ValueError("Bounded experiment must fit in the selected training prefix")
+        else:
+            if type(self.epoch_batches) is not int or not 1 <= self.epoch_batches < self.total_steps:
+                raise ValueError("Cross-epoch smoke requires a positive epoch length below total steps")
+            if self.train_count != self.epoch_batches * self.global_batch_size():
+                raise ValueError("Cross-epoch selected prefix must equal exactly one declared epoch")
+            if self.checkpoint_step != self.epoch_batches or self.total_steps > 2 * self.epoch_batches:
+                raise ValueError("Cross-epoch checkpoint must be the epoch boundary; total steps must fit two epochs")
         return self
 
     def global_batch_size(self):
         """Return samples per optimizer update from ranks, microbatch and accumulation."""
         return self.world_size * self.micro_batch_size * self.gradient_accumulation_steps
+
+    def native_epochs(self):
+        """Return the native epoch cap for the validated one- or two-epoch smoke."""
+        return 1 if self.epoch_batches is None else 2
+
+    def min_train_examples(self):
+        """Return the accepted-example floor; an exact one-epoch prefix is opt-in.
+
+        In boundary mode the selected prefix equals the floor, so any tokenization
+        exclusion or incomplete batch fails rather than moving the boundary.
+        """
+        steps = self.total_steps if self.epoch_batches is None else self.epoch_batches
+        return steps * self.global_batch_size()
 
     def preview(self):
         """Return validated serializable settings and explicit unverified runtime state."""

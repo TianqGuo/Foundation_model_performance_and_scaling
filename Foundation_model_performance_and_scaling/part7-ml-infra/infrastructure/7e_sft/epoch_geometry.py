@@ -37,6 +37,10 @@ def validate_geometry(geometry, workload):
             or type(geometry["epoch_batches"]) is not int
             or geometry["epoch_batches"] != rows // (2 * batch)):
         raise ValueError("SFT accepted rows and epoch geometry disagree")
+    if workload.get("epoch_batches") is not None:
+        target = workload["epoch_batches"]
+        if type(target) is not int or target != geometry["epoch_batches"] or rows != workload["train_count"]:
+            raise ValueError("Cross-epoch accepted geometry differs from declared boundary")
     if not all(_digest(geometry[key]) for key in ("source_sha256", "native_tokens_sha256")):
         raise ValueError("SFT report requires source and token identity")
     return geometry

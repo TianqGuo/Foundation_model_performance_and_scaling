@@ -194,7 +194,10 @@ class NativeFitTests(unittest.TestCase):
                 with self.subTest(rank=rank, exhausted=exhausted):
                     # Two batches per epoch (checkpoint at epoch boundary), or four
                     # batches per epoch (mid-epoch checkpoint).
-                    samples = [[i+1]*(2+i%3) for i in range(8 if exhausted else 16)]
+                    settings = import_module("infrastructure.7e_sft.config")
+                    cfg = settings.SFTConfig(train_count=8 if exhausted else 16,
+                                             epoch_batches=2 if exhausted else None).validate()
+                    samples = [[i+1]*(2+i%3) for i in range(cfg.train_count)]
                     def fresh():
                         sampler = DistributedSampler(samples,num_replicas=2,rank=rank,
                                                      shuffle=True,seed=9)
@@ -230,7 +233,7 @@ class NativeFitTests(unittest.TestCase):
                         instance.resume_global_step = 2 if saved is not None else 0
                         instance.train_sampler, instance.train_dataloader = sampler,loader
                         instance.training_client = Client()
-                        instance.total_training_steps, instance.steps_per_epoch = 4, len(loader)
+                        instance.total_training_steps, instance.steps_per_epoch = cfg.total_steps, len(loader)
                         instance.global_batch_size = 4
                         instance.device_name = "cpu"
                         instance.start_profile_step = instance.end_profile_step = -1
@@ -243,7 +246,11 @@ class NativeFitTests(unittest.TestCase):
                             model=SimpleNamespace(use_remove_padding=True),
                             data=SimpleNamespace(use_dynamic_bsz=True,max_token_len_per_gpu=128,
                                                  micro_batch_size_per_gpu=1,pad_mode="no_padding"),
-                            trainer=SimpleNamespace(total_epochs=3))
+                            # Retain the intentionally longer negative control to
+                            # expose the unmodified cursor divergence; normal and
+                            # corrected paths execute the bounded actual cap.
+                            trainer=SimpleNamespace(total_epochs=3 if exhausted and saved is not None
+                                                    and not candidate else cfg.native_epochs()))
                         self.assertIsNone(loader._iterator)
                         if enabled:
                             audit.install_consumed_batch_hook(Trainer,rank=rank,saved_step=2,

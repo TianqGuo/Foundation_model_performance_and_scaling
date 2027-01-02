@@ -68,6 +68,18 @@ class SFTPreparationTests(unittest.TestCase):
             with self.subTest(changes=changes):
                 with self.assertRaises(ValueError):config.SFTConfig(**changes).validate()
 
+    def test_cross_epoch_smoke_bounds(self):
+        """The opt-in schedule guarantees a nonterminal exact boundary, not loose data minima."""
+        from dataclasses import replace
+        base = config.SFTConfig(train_count=8, eval_count=4, epoch_batches=2)
+        self.assertEqual((base.validate().native_epochs(), base.min_train_examples()), (2, 8))
+        self.assertEqual((config.SFTConfig().native_epochs(), config.SFTConfig().min_train_examples()), (1, 16))
+        for changes in (dict(epoch_batches=0), dict(epoch_batches=True), dict(epoch_batches=4),
+                        dict(train_count=9), dict(train_count=4), dict(checkpoint_step=1),
+                        dict(total_steps=2), dict(total_steps=5), dict(epoch_batches=None)):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                replace(base, **changes).validate()
+
     def test_bundle_hashes_and_overwrite_guard(self):
         """Prepare provenance for future checkpoint matching; refuse stale output reuse."""
         with tempfile.TemporaryDirectory() as folder:
